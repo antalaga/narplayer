@@ -117,6 +117,22 @@ import UniformTypeIdentifiers
     func remove(_ indices:Set<Int>) {
         if navigator.remove(indices) { load() } else { objectWillChange.send() }
     }
+    /// Moves the item's file to the Trash and takes it out of the list. The file can be put back from the Trash.
+    func moveToTrash(_ index:Int) {
+        guard navigator.items.indices.contains(index) else { return }
+        let url=navigator.items[index].url
+        do {
+            try FileManager.default.trashItem(at:url,resultingItemURL:nil)
+        } catch {
+            let alert=NSAlert();alert.alertStyle = .warning
+            alert.messageText="“\(url.lastPathComponent)” could not be moved to the Trash."
+            alert.informativeText=error.localizedDescription
+            alert.runModal();return
+        }
+        // Find the item again: the list can change while the file moves.
+        if let now=navigator.items.firstIndex(where:{ $0.url == url }) { remove([now]) }
+        showNote("Moved to the Trash")
+    }
     func stopIndexing() { infoTask?.cancel();infoTask=nil }
     /// Reads the details of every file not read yet, a few at a time.
     func readInfo() {
@@ -774,6 +790,7 @@ struct PlaylistRow:View {
             .contextMenu {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
                 Button("Remove from the List") { model.remove([index]) }
+                Button("Move to Trash") { model.moveToTrash(index) }
                 Divider()
                 Button("Add Files…") { onAdd() }
             }
