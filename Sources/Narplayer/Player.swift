@@ -255,12 +255,14 @@ import UniformTypeIdentifiers
 
 struct MediaPlayerView:View {
     @StateObject var model:PlayerModel
-    @State private var controlsShown=true
+    /// The control bar works like the Dock: hidden until the pointer comes to the bottom of the stage.
+    @State private var controlsShown=false
     @State private var overControls=false
+    @State private var nearBar=false
     @State private var dragSoFar=CGSize.zero
     @State private var hideTask:Task<Void,Never>?
-    /// The list stays as it was left: open or closed, and its width.
-    @State private var listShown=UserDefaults.standard.bool(forKey:"playerListShown")
+    /// The list is always closed when the player opens. Its width stays as it was left.
+    @State private var listShown=false
     @State private var listWidth=CGFloat(min(560,max(220,UserDefaults.standard.object(forKey:"playerListWidth") as? Double ?? 300)))
     @State private var widthAtStart:CGFloat=0
     @State private var resizing=false
@@ -292,21 +294,24 @@ struct MediaPlayerView:View {
                     Text(verbatim:note).font(.system(size:22,weight:.semibold,design:.rounded)).foregroundStyle(.white)
                         .padding(.horizontal,18).padding(.vertical,10).background(.ultraThinMaterial,in:Capsule())
                 }
-                VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown) }
+                VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
             }.frame(minWidth:0,maxWidth:.infinity).clipped()
+            // The bar shows while the pointer is in the bottom strip of the stage, like the Dock.
+            .onContinuousHover(coordinateSpace:.local) { phase in
+                if case .active(let point)=phase { nearBar=point.y>model.stageFrame.height-Self.barZone } else { nearBar=false }
+                updateBar()
+            }
         }
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme,.dark)
         .animation(.easeOut(duration:0.18),value:listShown)
-        .onContinuousHover { _ in showControls() }
         .background(PlayerKeys(onKey:{ handle($0) },onZoomEvent:{ event,anchor in zoomEvent(event,anchor:anchor) },onScroll:{ step in
             guard !pointerInList else { return false }
-            showControls();if step>0 { model.next() } else { model.previous() };return true
+            if step>0 { model.next() } else { model.previous() };return true
         }))
         // Minimize keeps the player going; only closing the window stops it (see PlayerWindows).
-        .onAppear { if !started { started=true;model.load() };showControls();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
-        .onChange(of:model.item?.url) { _ in showControls() }
-        .onChange(of:listShown) { shown in if !openList { UserDefaults.standard.set(shown,forKey:"playerListShown") } }
+        .onAppear { if !started { started=true;model.load() };updateBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
+        .onChange(of:volumeShown) { _ in updateBar() }
     }
     @ViewBuilder var content:some View {
         switch model.item?.kind {
@@ -364,10 +369,9 @@ struct MediaPlayerView:View {
         .background(Color.black.opacity(0.1),in:RoundedRectangle(cornerRadius:18,style:.continuous))
         .overlay(RoundedRectangle(cornerRadius:18,style:.continuous).strokeBorder(Color.white.opacity(0.12),lineWidth:0.5))
         .shadow(color:.black.opacity(0.25),radius:14,y:4)
-        .onHover { overControls=$0;if !$0 { showControls() } }
+        .onHover { overControls=$0;updateBar() }
         .frame(maxWidth:680)
         .padding(.horizontal,20).padding(.bottom,18)
-        .animation(.easeOut(duration:0.2),value:controlsShown)
     }
     /// The items in the selection, with a filter. A click plays an item.
     var playlist:some View {
@@ -474,12 +478,22 @@ struct MediaPlayerView:View {
             .buttonStyle(PlayerButtonStyle(on:on)).help(help).accessibilityLabel(help).accessibilityAddTraits(on ? .isSelected:[])
     }
     func clock(_ seconds:Double)->String { let s=Int(max(0,seconds));return s >= 3600 ? String(format:"%d:%02d:%02d",s/3600,s%3600/60,s%60):String(format:"%d:%02d",s/60,s%60) }
-    /// The controls show on mouse movement and fade after a few quiet seconds.
-    func showControls() {
-        controlsShown=true;hideTask?.cancel()
-        // The same for photos, videos and songs: the bar fades after a few quiet seconds, unless the pointer
-        // is on it or the list or the volume is open. Moving the pointer brings it back.
-        hideTask=Task { try? await Task.sleep(nanoseconds:2_800_000_000);guard !Task.isCancelled,!overControls,!listShown,!volumeShown else { return };controlsShown=false }
+    /// The height of the bottom strip that shows the bar: the bar itself and some room above it.
+    static let barZone:CGFloat=120
+    /// Shows the bar at once when the pointer is near it, on it, or the volume is open. Otherwise it fades
+    /// a moment after the pointer leaves. Keys and the scroll wheel do not show it.
+    func updateBar() {
+        if PlayerProbe.active || nearBar || overControls || volumeShown {
+            hideTask?.cancel();hideTask=nil;controlsShown=true;return
+        }
+        guard controlsShown,hideTask == nil else { return }
+        hideTask=Task {
+            try? await Task.sleep(nanoseconds:350_000_000)
+            // Not while a button or the time slider is held down.
+            while !Task.isCancelled,NSEvent.pressedMouseButtons != 0 { try? await Task.sleep(nanoseconds:150_000_000) }
+            guard !Task.isCancelled else { return }
+            hideTask=nil;controlsShown=false
+        }
     }
     /// Pinch, ⌘ or ⌥ + scroll: zoom at the pointer. Scrolling a zoomed picture moves it.
     func zoomEvent(_ event:NSEvent,anchor:CGPoint)->Bool {
@@ -502,7 +516,6 @@ struct MediaPlayerView:View {
         }
     }
     func handle(_ key:PlayerKeys.Key)->Bool {
-        showControls()
         switch key {
         case .zoomIn: model.zoomStep(1)
         case .zoomOut: model.zoomStep(-1)
@@ -567,7 +580,7 @@ struct AnimatedImageView:NSViewRepresentable {
 
 /// Zoom and pan as a layer transform. The scale is about the middle of the view; the offset is in points, y down.
 struct ZoomTransform:Equatable {
-    static let maximum:CGFloat=8
+    static let maximum:CGFloat=16
     var scale:CGFloat=1
     var offset=CGSize.zero
     var animated=false
