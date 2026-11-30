@@ -1,0 +1,149 @@
+import AppKit
+import SwiftUI
+import Combine
+import NarplayerCore
+
+/// Narplayer's colour: the red of a pomegranate seed.
+extension NSColor { static let narplayer=NSColor(srgbRed:0.89,green:0.16,blue:0.29,alpha:1) }
+extension Color { static let narplayer=Color(nsColor:.narplayer) }
+
+/// One player window. Minimized, it keeps playing. Closed, it stops and lets go of its files.
+final class PlayerWindow:NSWindow {
+    let model:PlayerModel
+    var onClose:()->Void={}
+    private var titleWatch:AnyCancellable?
+    init(model:PlayerModel) {
+        self.model=model
+        super.init(contentRect:NSRect(x:0,y:0,width:1100,height:760),styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
+        titleVisibility = .hidden;titlebarAppearsTransparent=true;isReleasedWhenClosed=false
+        appearance=NSAppearance(named:.darkAqua);backgroundColor = .black
+        collectionBehavior.insert(.fullScreenPrimary);contentMinSize=NSSize(width:640,height:420)
+        let hosting=NSHostingView(rootView:MediaPlayerView(model:model).tint(Color.narplayer));hosting.sizingOptions=[]
+        contentView=hosting
+        // The title (for the Window menu and Mission Control) follows the item on screen.
+        titleWatch=model.$navigator.map { $0.item?.url }.removeDuplicates().sink { [weak self] url in
+            self?.title=url?.lastPathComponent ?? "Narplayer";self?.representedURL=url
+        }
+    }
+    override func close() { model.stop();model.stopIndexing();super.close();onClose();onClose={} }
+}
+
+/// Opening with a recent item goes to the player, not to a document.
+final class RecentItems:NSDocumentController {
+    override func openDocument(withContentsOf url:URL,display:Bool,completionHandler:@escaping (NSDocument?,Bool,Error?)->Void) {
+        MainActor.assumeIsolated { (NSApp.delegate as? AppDelegate)?.open([url]) }
+        completionHandler(nil,false,nil)
+    }
+}
+
+@MainActor final class AppDelegate:NSObject,NSApplicationDelegate {
+    private var windows:[PlayerWindow]=[]
+    private var openedAtLaunch=false
+    private var launched=false
+
+    func applicationWillFinishLaunching(_ notification:Notification) {
+        _=RecentItems() // The first document controller made becomes the shared one.
+        NSApp.mainMenu=Menus.make()
+    }
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        launched=true
+        // Self-test for the player: --player-smoke OUT FILE...
+        if let index=CommandLine.arguments.firstIndex(of:"--player-smoke"),index+2<CommandLine.arguments.count {
+            let output=URL(fileURLWithPath:CommandLine.arguments[index+1])
+            open(CommandLine.arguments[(index+2)...].map { URL(fileURLWithPath:$0) },remember:false)
+            Task { @MainActor in await PlayerProbe.run(output:output) }
+            return
+        }
+        // Wait one turn: files opened from Finder or Nar arrive just after launch.
+        DispatchQueue.main.async { [self] in
+            DefaultPlayer.offerOnce()
+            if !openedAtLaunch && windows.isEmpty { showOpenPanel() }
+        }
+    }
+    func application(_ application:NSApplication,open urls:[URL]) {
+        if !launched { openedAtLaunch=true }
+        open(urls)
+    }
+    /// A click on the Dock icon with no window open asks for files.
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
+        if !flag && windows.allSatisfy({ !$0.isMiniaturized }) { showOpenPanel() }
+        return true
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
+
+    /// Plays photos, videos and music in a new window. A folder plays the media inside it.
+    func open(_ urls:[URL],remember:Bool=true) {
+        let items=MediaPlaylist.items(from:urls)
+        guard !items.isEmpty else {
+            let alert=NSAlert();alert.messageText="There are no photos, videos or music to play here."
+            alert.informativeText=urls.map(\.lastPathComponent).prefix(3).joined(separator:", ");alert.runModal()
+            if windows.isEmpty { NSApp.terminate(nil) }
+            return
+        }
+        if remember { for url in urls.prefix(10) { NSDocumentController.shared.noteNewRecentDocumentURL(url) } }
+        let window=PlayerWindow(model:PlayerModel(items:items))
+        windows.append(window)
+        window.onClose={ [weak self,weak window] in self?.windows.removeAll { $0 === window } }
+        // A new window steps down and right from the last one, so it does not hide it exactly.
+        if let last=windows.dropLast().last(where:{ $0.isVisible }) { window.setFrameTopLeftPoint(window.cascadeTopLeft(from:NSPoint(x:last.frame.minX,y:last.frame.maxY))) }
+        else { window.center() }
+        fit(window)
+        window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+    }
+    private func fit(_ window:NSWindow) {
+        guard let visible=(window.screen ?? NSScreen.main)?.visibleFrame.insetBy(dx:16,dy:16) else { return }
+        var frame=window.frame
+        frame.size.width=min(frame.width,visible.width);frame.size.height=min(frame.height,visible.height)
+        frame.origin.x=min(max(frame.minX,visible.minX),visible.maxX-frame.width);frame.origin.y=min(max(frame.minY,visible.minY),visible.maxY-frame.height)
+        window.setFrame(frame,display:false)
+    }
+
+    // MARK: Menu actions
+
+    @objc func showOpenPanel() {
+        let panel=NSOpenPanel();panel.canChooseFiles=true;panel.canChooseDirectories=true;panel.allowsMultipleSelection=true
+        panel.message="Choose photos, videos, music or folders to play."
+        panel.prompt="Play"
+        NSApp.activate(ignoringOtherApps:true)
+        if panel.runModal() == .OK { open(panel.urls) }
+        else if windows.isEmpty { NSApp.terminate(nil) }
+    }
+    /// Adds files to the end of the front window's list.
+    @objc func addToList() {
+        guard let window=NSApp.keyWindow as? PlayerWindow else { showOpenPanel();return }
+        let panel=NSOpenPanel();panel.canChooseFiles=true;panel.canChooseDirectories=true;panel.allowsMultipleSelection=true
+        panel.prompt="Add";panel.message="Choose photos, videos, music or folders to add to the list."
+        panel.beginSheetModal(for:window) { response in if response == .OK { MainActor.assumeIsolated { window.model.add(panel.urls) } } }
+    }
+    @objc func makeDefault() { DefaultPlayer.ask() }
+    @objc func showAbout() {
+        NSApp.orderFrontStandardAboutPanel(options:[.credits:NSAttributedString(string:"Photos, videos and music, one after another.",attributes:[.font:NSFont.systemFont(ofSize:11),.foregroundColor:NSColor.secondaryLabelColor])])
+        NSApp.activate(ignoringOtherApps:true)
+    }
+    @objc func showShortcuts() {
+        let alert=NSAlert();alert.messageText="Narplayer keys"
+        alert.informativeText="""
+        → or scroll down: next
+        ← or scroll up: previous
+        Space: play or pause
+        ↑ ↓: jump forward or back (press again to jump further)
+        F or double-click: full screen
+        + − 0: zoom in, out, whole picture (also pinch or ⌘-scroll)
+        Click a song: change the song view
+        Esc: leave full screen, close the volume or the list
+        """
+        alert.runModal()
+    }
+    func validateMenuItem(_ item:NSMenuItem)->Bool {
+        if item.action == #selector(addToList) { return NSApp.keyWindow is PlayerWindow }
+        return true
+    }
+}
+
+MainActor.assumeIsolated {
+    let application=NSApplication.shared
+    let delegate=AppDelegate()
+    application.delegate=delegate
+    application.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { application.run() }
+}
