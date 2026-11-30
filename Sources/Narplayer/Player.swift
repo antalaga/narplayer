@@ -22,7 +22,9 @@ import UniformTypeIdentifiers
     @Published var artist=""
     /// Loudness over the whole song, for the moving waves.
     @Published var peaks:[Float]=[]
-    /// What the audio view shows: 0 the picture, 1–5 a wave style, 6 a black screen. A click on it moves on.
+    /// The song's energy and beats, for the views that move with the rhythm.
+    @Published var rhythm=Rhythm()
+    /// What the audio view shows: 0 the picture, 1–9 a moving style, 10 a black screen. A click on it moves on.
     @Published var visual:Int { didSet { UserDefaults.standard.set(visual,forKey:"playerVisual") } }
     /// A short note on screen after a jump, such as "+10 s".
     @Published var jumpNote:String?
@@ -38,7 +40,7 @@ import UniformTypeIdentifiers
     /// What the playlist shows for each file: title, artist, album, length, size. Read in the background.
     @Published private(set) var info:[URL:ItemInfo]=[:]
     private var infoTask:Task<Void,Never>?
-    static let visuals=7
+    static let visuals=11
     private var token=CancellationToken()
     private var endObserver:NSObjectProtocol?
     private var generation=UUID()
@@ -190,7 +192,7 @@ import UniformTypeIdentifiers
         guard let item else { return }
         let current=UUID();generation=current
         let cancel=CancellationToken();token=cancel
-        title=item.url.deletingPathExtension().lastPathComponent;artist="";artwork=nil;failure=nil;time=0;duration=0;peaks=[]
+        title=item.url.deletingPathExtension().lastPathComponent;artist="";artwork=nil;failure=nil;time=0;duration=0;peaks=[];rhythm=Rhythm()
         zoom=ZoomTransform()
         switch item.kind {
         case .photo:
@@ -220,8 +222,11 @@ import UniformTypeIdentifiers
                 if let length=try? await player.currentItem?.asset.load(.duration).seconds,length.isFinite,generation == current { duration=length }
                 if item.kind == .audio {
                     await readTags(url,current:current)
-                    let found=(try? await Task.detached(priority:.utility) { try await NativeMedia.waveformPeaks(url,bins:4000,isCancelled:{ cancel.isCancelled }) }.value) ?? []
-                    if generation == current { peaks=found }
+                    let found=(try? await Task.detached(priority:.utility) { () -> ([Float],Rhythm) in
+                        let wave=try await NativeMedia.waveform(url,bins:4000,isCancelled:{ cancel.isCancelled })
+                        return (wave.peaks,Rhythm(energy:wave.energy))
+                    }.value) ?? ([],Rhythm())
+                    if generation == current { peaks=found.0;rhythm=found.1 }
                 }
             }
         }

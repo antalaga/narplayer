@@ -5,7 +5,7 @@
 Narplayer is a native macOS player for a mix of photos, videos and music. Open a few files or a whole folder and move through them with the arrow keys or the scroll wheel.
 
 - **Playlist:** search, filter by kind (photos, videos, audio), shuffle, add and remove items.
-- **Songs:** cover art, or one of five moving wave views drawn from the song's real loudness.
+- **Songs:** cover art, five moving wave views drawn from the song's real loudness, or four views that hit with its beats (shockwave, fireworks, tunnel, glitch). Click to change the view.
 - **Photos and videos:** smooth zoom and pan (pinch, ⌘-scroll, or + − 0).
 - **Native:** it uses only macOS (AVFoundation). It does not convert files. A file that macOS cannot play, such as MKV, shows a short message.
 

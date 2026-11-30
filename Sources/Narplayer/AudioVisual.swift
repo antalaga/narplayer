@@ -2,13 +2,14 @@ import SwiftUI
 import NarplayerCore
 
 /// What the player shows for a song: the cover picture, five moving wave styles that follow the song's
-/// real loudness, or a black screen. A click on it moves to the next one.
+/// real loudness, four styles that hit with its beats, or a black screen. A click on it moves to the next one.
+/// The moving styles show no title: only the picture view does.
 struct AudioVisual:View {
     @ObservedObject var model:PlayerModel
     var body:some View {
         switch model.visual {
         case 0: picture
-        case 6: Color.black
+        case 10: Color.black
         default:
             TimelineView(.animation) { timeline in
                 Canvas { context,size in
@@ -18,11 +19,13 @@ struct AudioVisual:View {
                     case 2: scope(context,size,phase:phase)
                     case 3: ring(context,size,phase:phase)
                     case 4: scrolling(context,size)
-                    default: pulse(context,size,phase:phase)
+                    case 5: pulse(context,size,phase:phase)
+                    case 6: shockwave(context,size,phase:phase)
+                    case 7: fireworks(context,size)
+                    case 8: tunnel(context,size,phase:phase)
+                    default: glitch(context,size,phase:phase)
                     }
                 }
-            }.overlay(alignment:.top) {
-                Text(verbatim:model.title).font(.system(size:15,weight:.semibold,design:.rounded)).foregroundStyle(.white.opacity(0.75)).lineLimit(1).padding(.top,28).padding(.horizontal,40)
             }
         }
     }
@@ -116,5 +119,161 @@ struct AudioVisual:View {
         }
         let core=base*(0.8+loud*0.9)
         context.fill(Path(ellipseIn:CGRect(x:center.x-core,y:center.y-core,width:core*2,height:core*2)),with:.radialGradient(Gradient(colors:[.white,accent]),center:center,startRadius:0,endRadius:core))
+    }
+
+    // MARK: Beats
+
+    /// The playhead in steps, with the fraction, for smooth motion.
+    var step:Double {
+        let count=model.rhythm.energy.count
+        guard count>0,model.duration>0 else { return 0 }
+        return min(Double(count-1),max(0,model.time/model.duration*Double(count)))
+    }
+    /// The length of one step in seconds.
+    var stepSeconds:Double { model.rhythm.energy.isEmpty ? 0.05:max(0.005,model.duration/Double(model.rhythm.energy.count)) }
+    /// Energy from 0 to 1 at `offset` steps from the playhead, blended between steps.
+    func energy(_ offset:Double=0)->CGFloat {
+        let values=model.rhythm.energy
+        guard !values.isEmpty else { return 0.12 }
+        let at=min(Double(values.count-1),max(0,step+offset)),low=Int(at),high=min(values.count-1,low+1),f=Float(at-Double(low))
+        return CGFloat(values[low]*(1-f)+values[high]*f)
+    }
+    /// The beats of the last `seconds`, newest first, with their age in seconds and their strength.
+    func recentBeats(_ seconds:Double)->[(index:Int,age:Double,strength:Double)] {
+        let rhythm=model.rhythm,now=step
+        return rhythm.beats(before:Int(now),span:Int(seconds/stepSeconds)+1).map { ($0,(now-Double($0))*stepSeconds,Double(rhythm.onsets[$0])) }
+    }
+    /// The punch of the latest beats: it jumps up at a hit and fades in about a fifth of a second.
+    var kick:CGFloat {
+        CGFloat(recentBeats(0.8).map { $0.strength*exp(-$0.age/0.14) }.max() ?? 0)
+    }
+    /// Distance travelled: fast in loud parts, slow in quiet parts.
+    var travel:Double {
+        let values=model.rhythm.travel
+        guard !values.isEmpty else { return 0 }
+        let low=Int(step),high=min(values.count-1,low+1),f=step-Double(low)
+        return Double(values[low])*(1-f)+Double(values[high])*f
+    }
+    /// A steady random number from 0 to 1 for a seed, so a burst looks the same on every frame.
+    func random(_ seed:Int,_ salt:Int)->Double {
+        var x=UInt64(bitPattern:Int64(seed &* 7919 &+ salt &* 104_729 &+ 1))
+        x ^= x>>33;x &*= 0xff51afd7ed558ccd;x ^= x>>33;x &*= 0xc4ceb9fe1a85ec53;x ^= x>>33
+        return Double(x%100_000)/100_000
+    }
+    /// The whole picture jumps a little at each hit.
+    func shaken(_ context:GraphicsContext,phase:Double,amount:CGFloat)->GraphicsContext {
+        var shaken=context
+        shaken.translateBy(x:CGFloat(sin(phase*91.7))*amount,y:CGFloat(cos(phase*73.3))*amount)
+        return shaken
+    }
+    var light:Color { Color(red:1,green:0.62,blue:0.68) }
+
+    /// A thick ring bursts out from the middle at every beat, and the screen flashes.
+    func shockwave(_ context:GraphicsContext,_ size:CGSize,phase:Double) {
+        let punch=kick,side=min(size.width,size.height),center=CGPoint(x:size.width/2,y:size.height/2)
+        context.fill(Path(CGRect(origin:.zero,size:size)),with:.color(accent.opacity(Double(punch)*0.28)))
+        let c=shaken(context,phase:phase,amount:punch*16)
+        let life=1.5,base=side*0.08
+        for (index,beat) in recentBeats(life).enumerated().reversed() {
+            let t=beat.age/life,spread=1-pow(1-t,3)
+            let radius=base+CGFloat(spread)*hypot(size.width,size.height)*0.55
+            let width=CGFloat(pow(1-t,2)*beat.strength)*side*0.07+1
+            let color:Color=(beat.index%3 == 0) ? .white:(index%2 == 0 ? accent:light)
+            c.stroke(Path(ellipseIn:CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2)),with:.color(color.opacity((1-t)*0.95)),lineWidth:width)
+        }
+        // Spikes from the core, turning with the music.
+        let spikes=16,turn=travel*0.02
+        for i in 0..<spikes {
+            let angle=Double(i)/Double(spikes)*2 * .pi+turn
+            let length=side*(0.04+0.32*punch*CGFloat(0.5+random(i,Int(step)/4)*0.5))
+            var path=Path()
+            path.move(to:CGPoint(x:center.x+cos(angle)*base,y:center.y+sin(angle)*base))
+            path.addLine(to:CGPoint(x:center.x+cos(angle)*(base+length),y:center.y+sin(angle)*(base+length)))
+            c.stroke(path,with:.color(.white.opacity(0.35+Double(punch)*0.6)),style:StrokeStyle(lineWidth:2+punch*4,lineCap:.round))
+        }
+        let core=base*(0.7+energy()*0.5+punch*0.9)
+        c.fill(Path(ellipseIn:CGRect(x:center.x-core,y:center.y-core,width:core*2,height:core*2)),with:.radialGradient(Gradient(colors:[.white,light,accent]),center:center,startRadius:0,endRadius:core))
+    }
+    /// Every beat sets off a burst of sparks somewhere on the screen. The sparks fly out and fall.
+    func fireworks(_ context:GraphicsContext,_ size:CGSize) {
+        let side=min(size.width,size.height),life=1.8
+        var glow=context;glow.blendMode = .plusLighter
+        for beat in recentBeats(life) {
+            let t=beat.age/life,fade=pow(1-t,1.4)
+            let origin=CGPoint(x:size.width*(0.18+0.64*random(beat.index,1)),y:size.height*(0.2+0.45*random(beat.index,2)))
+            let colors:[Color]=[accent,.white,light,Color(red:1,green:0.85,blue:0.5)]
+            let color=colors[Int(random(beat.index,3)*4)%4]
+            // A flash at the start.
+            if beat.age<0.15 {
+                let r=side*0.09*CGFloat(1-beat.age/0.15)*CGFloat(beat.strength)
+                glow.fill(Path(ellipseIn:CGRect(x:origin.x-r,y:origin.y-r,width:r*2,height:r*2)),with:.radialGradient(Gradient(colors:[.white,color.opacity(0)]),center:origin,startRadius:0,endRadius:r))
+            }
+            let sparks=44
+            for i in 0..<sparks {
+                let angle=Double(i)/Double(sparks)*2 * .pi+random(beat.index,10+i)*0.3
+                let speed=side*(0.25+0.45*random(beat.index,100+i))*CGFloat(0.5+beat.strength*0.5)
+                func place(_ age:Double)->CGPoint {
+                    let out=CGFloat((1-exp(-age*2.6))/2.6)*speed*2.2
+                    return CGPoint(x:origin.x+CGFloat(cos(angle))*out,y:origin.y+CGFloat(sin(angle))*out+CGFloat(age*age)*side*0.12)
+                }
+                let head=place(beat.age),tail=place(max(0,beat.age-0.07))
+                var trail=Path();trail.move(to:tail);trail.addLine(to:head)
+                glow.stroke(trail,with:.color(color.opacity(fade*0.9)),style:StrokeStyle(lineWidth:CGFloat(1+2.5*(1-t)),lineCap:.round))
+            }
+        }
+    }
+    /// A tunnel of rings that rushes towards you with the loudness and snaps round at each beat.
+    func tunnel(_ context:GraphicsContext,_ size:CGSize,phase:Double) {
+        let punch=kick,center=CGPoint(x:size.width/2,y:size.height/2),reach=hypot(size.width,size.height)*0.62
+        var c=shaken(context,phase:phase,amount:punch*10)
+        c.translateBy(x:center.x,y:center.y);c.scaleBy(x:1+punch*0.14,y:1+punch*0.14)
+        // A sixth of a turn at each beat, with a quick ease into place.
+        let now=Int(step),count=model.rhythm.beatCount(upTo:now)
+        let lastAge=recentBeats(2).first?.age ?? 9
+        let snap=(Double(count)-exp(-lastAge/0.09))*Double.pi/3
+        let rings=16,z=travel*0.05+phase*0.03
+        for i in 0..<rings {
+            let depth=(Double(i)/Double(rings)+z).truncatingRemainder(dividingBy:1)
+            let radius=CGFloat(pow(depth,2.4))*reach
+            guard radius>2 else { continue }
+            let turn=snap+depth*0.9
+            var path=Path()
+            for corner in 0...6 {
+                let angle=turn+Double(corner)/6*2 * .pi
+                let point=CGPoint(x:cos(angle)*radius,y:sin(angle)*radius)
+                if corner == 0 { path.move(to:point) } else { path.addLine(to:point) }
+            }
+            let bright=(i+count)%4 == 0
+            c.stroke(path,with:.color((bright ? Color.white:accent).opacity(min(1,depth*1.6)*(0.55+Double(punch)*0.45))),lineWidth:1+CGFloat(depth)*(4+punch*14))
+        }
+        let core=reach*0.018*(1+punch*1.6)
+        c.fill(Path(ellipseIn:CGRect(x:-core,y:-core,width:core*2,height:core*2)),with:.color(.white.opacity(0.4+Double(punch)*0.6)))
+    }
+    /// Bars from the top and the bottom that slam with the beat. Strong hits tear the picture into
+    /// shifted slices with split colours.
+    func glitch(_ context:GraphicsContext,_ size:CGSize,phase:Double) {
+        let punch=kick,beat=recentBeats(0.5).first?.index ?? 0
+        context.fill(Path(CGRect(origin:.zero,size:size)),with:.color(.white.opacity(Double(pow(punch,3))*0.45)))
+        let count=28,gap:CGFloat=6,width=(size.width-gap*CGFloat(count+1))/CGFloat(count)
+        func bars(_ c:GraphicsContext,_ color:Color,dx:CGFloat) {
+            for i in 0..<count {
+                let distance=abs(Double(i)-Double(count-1)/2)
+                let h=size.height*min(0.5,0.04+energy(Double(i-count/2)*1.5)*0.3+punch*CGFloat(0.28-distance*0.012))
+                let x=gap+CGFloat(i)*(width+gap)+dx
+                c.fill(Path(roundedRect:CGRect(x:x,y:size.height-h,width:width,height:h),cornerRadius:2),with:.color(color))
+                c.fill(Path(roundedRect:CGRect(x:x,y:0,width:width,height:h*0.6),cornerRadius:2),with:.color(color.opacity(0.7)))
+            }
+        }
+        let slices=punch>0.3 ? 9:1,split=punch*14
+        for slice in 0..<slices {
+            var c=context
+            let top=size.height*CGFloat(slice)/CGFloat(slices),height=size.height/CGFloat(slices)
+            c.clip(to:Path(CGRect(x:0,y:top,width:size.width,height:height+1)))
+            if slices>1 { c.translateBy(x:CGFloat(random(beat,slice)-0.5)*punch*size.width*0.12,y:0) }
+            c.blendMode = .plusLighter
+            bars(c,Color(red:1,green:0.1,blue:0.25).opacity(0.85),dx:-split)
+            bars(c,Color(red:0.1,green:0.9,blue:1).opacity(0.6*Double(punch)),dx:split)
+            bars(c,.white.opacity(0.35+Double(punch)*0.4),dx:0)
+        }
     }
 }

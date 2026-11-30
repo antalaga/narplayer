@@ -85,6 +85,20 @@ import NarplayerCore
                 log.append("zoom \(kind.rawValue) → model \(String(format:"%.2f",modelScale)) layer \(String(format:"%.2f",layerScale)) pan-limited=\(inside) reset=\(model.zoom.scale == 1 && model.zoom.offset == .zero)")
             }
         }
+        // The beat views: the song's beats are found, and each view draws (a picture of each, from 60 s in).
+        if let window=NSApp.windows.first(where:{ $0.isVisible && $0 is PlayerWindow }),let index=model.navigator.items.firstIndex(where:{ $0.kind == .audio }) {
+            model.jump(to:index);_=await state()
+            for _ in 0..<100 { if !model.rhythm.energy.isEmpty { break };await sleep(0.1) }
+            if model.duration>70 { model.seek(60);await sleep(0.8) }
+            let seconds=model.duration>0 ? model.duration:1
+            log.append("rhythm steps=\(model.rhythm.energy.count) beats=\(model.rhythm.beats.count) (\(String(format:"%.1f",Double(model.rhythm.beats.count)/seconds*60)) a minute)")
+            for visual in 6...9 {
+                model.visual=visual;await sleep(0.6)
+                if let view=window.contentView,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                    view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("visual\(visual).png"))
+                }
+            }
+        }
         // Minimized, the player keeps playing.
         if let window=NSApp.windows.first(where:{ $0.isVisible && $0 is PlayerWindow }) {
             model.jump(to:model.navigator.items.firstIndex { $0.kind == .video } ?? 0)
