@@ -40,6 +40,9 @@ final class RecentItems:NSDocumentController {
     private var windows:[PlayerWindow]=[]
     private var openedAtLaunch=false
     private var launched=false
+    /// Finder can send one selection in several parts. Parts that arrive close together open one window.
+    private var pending:[URL]=[]
+    private var pendingTask:Task<Void,Never>?
 
     func applicationWillFinishLaunching(_ notification:Notification) {
         _=RecentItems() // The first document controller made becomes the shared one.
@@ -57,12 +60,26 @@ final class RecentItems:NSDocumentController {
         // Wait one turn: files opened from Finder or Nar arrive just after launch.
         DispatchQueue.main.async { [self] in
             DefaultPlayer.offerOnce()
-            if !openedAtLaunch && windows.isEmpty { showOpenPanel() }
+            if !openedAtLaunch && windows.isEmpty && pending.isEmpty { showOpenPanel() }
         }
     }
     func application(_ application:NSApplication,open urls:[URL]) {
         if !launched { openedAtLaunch=true }
-        open(urls)
+        pending+=urls
+        pendingTask?.cancel()
+        pendingTask=Task { [weak self] in
+            try? await Task.sleep(nanoseconds:400_000_000)
+            guard !Task.isCancelled,let self else { return }
+            self.openPending()
+        }
+    }
+    /// Opens what Finder (or Nar) sent as one list, in name order and without repeats.
+    private func openPending() {
+        var seen=Set<URL>()
+        let urls=pending.filter { seen.insert($0.standardizedFileURL).inserted }
+            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        pending=[];pendingTask=nil
+        if !urls.isEmpty { open(urls) }
     }
     /// A click on the Dock icon with no window open asks for files.
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
