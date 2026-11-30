@@ -29,6 +29,14 @@ Narplayer works on its own. [Nar](https://github.com/antalaga/nar) uses it as it
 | F or double-click | Full screen |
 | + − 0 | Zoom in, out, whole picture |
 | Esc | Leave full screen, close the volume or the list |
+| ⌘↑ ⌘↓ | Volume up or down |
+| ⌥⌘↓ | Mute |
+| ⌘⌫ | Move the file to the Trash |
+| ⌘C | Copy the file (paste it in Finder, Mail or Messages) |
+| ⌘I | Details of the file |
+| ⇧⌘R | Show the file in Finder |
+| ⌘F | Search the list |
+| ⌃⌘S | Show or hide the list |
 
 ## Build
 

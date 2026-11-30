@@ -1,12 +1,15 @@
 import AppKit
 
-/// The menu bar: Narplayer, File, View, Window, Help.
+/// The menu bar: Narplayer, File, Edit, View, Controls, Window, Help. The player's own actions go to the
+/// front player window (see PlayerWindow), which turns them off while the search field has the cursor.
 @MainActor enum Menus {
     static func make()->NSMenu {
         let main=NSMenu()
         main.addItem(submenu(app()))
         main.addItem(submenu(file()))
+        main.addItem(submenu(edit()))
         main.addItem(submenu(view()))
+        main.addItem(submenu(controls()))
         let window=window();main.addItem(submenu(window));NSApp.windowsMenu=window
         let help=NSMenu(title:"Help")
         help.addItem(item("Narplayer Keys",#selector(AppDelegate.showShortcuts),"/"))
@@ -23,7 +26,7 @@ import AppKit
         menu.addItem(services)
         menu.addItem(.separator())
         menu.addItem(item("Hide Narplayer",#selector(NSApplication.hide(_:)),"h"))
-        let others=item("Hide Others",#selector(NSApplication.hideOtherApplications(_:)),"h");others.keyEquivalentModifierMask=[.command,.option];menu.addItem(others)
+        menu.addItem(item("Hide Others",#selector(NSApplication.hideOtherApplications(_:)),"h",[.command,.option]))
         menu.addItem(item("Show All",#selector(NSApplication.unhideAllApplications(_:))))
         menu.addItem(.separator())
         menu.addItem(item("Quit Narplayer",#selector(NSApplication.terminate(_:)),"q"))
@@ -37,16 +40,55 @@ import AppKit
         let recentMenu=NSMenu(title:"Open Recent")
         recentMenu.addItem(item("Clear Menu",#selector(NSDocumentController.clearRecentDocuments(_:))))
         recent.submenu=recentMenu;menu.addItem(recent)
-        let add=item("Add to List…",#selector(AppDelegate.addToList),"o");add.keyEquivalentModifierMask=[.command,.shift];menu.addItem(add)
+        menu.addItem(item("Add to List…",#selector(AppDelegate.addToList),"o",[.command,.shift]))
+        menu.addItem(.separator())
+        menu.addItem(item("Show in Finder",#selector(PlayerWindow.showInFinder(_:)),"r",[.command,.shift]))
+        menu.addItem(item("Get Info",#selector(PlayerWindow.showInfo(_:)),"i"))
+        menu.addItem(item("Move to Trash",#selector(PlayerWindow.moveToTrash(_:)),"\u{8}"))
         menu.addItem(.separator())
         menu.addItem(item("Close",#selector(NSWindow.performClose(_:)),"w"))
         return menu
     }
-    private static func view()->NSMenu {
-        let menu=NSMenu(title:"View")
-        let full=item("Enter Full Screen",#selector(NSWindow.toggleFullScreen(_:)),"f");full.keyEquivalentModifierMask=[.command,.control];menu.addItem(full)
+    /// The usual text commands, for the search field. ⌘C outside it copies the file on screen.
+    private static func edit()->NSMenu {
+        let menu=NSMenu(title:"Edit")
+        menu.addItem(item("Undo",Selector(("undo:")),"z"))
+        menu.addItem(item("Redo",Selector(("redo:")),"z",[.command,.shift]))
+        menu.addItem(.separator())
+        menu.addItem(item("Cut",#selector(NSText.cut(_:)),"x"))
+        menu.addItem(item("Copy",#selector(NSText.copy(_:)),"c"))
+        menu.addItem(item("Paste",#selector(NSText.paste(_:)),"v"))
+        menu.addItem(item("Select All",#selector(NSText.selectAll(_:)),"a"))
+        menu.addItem(.separator())
+        menu.addItem(item("Find",#selector(PlayerWindow.findInList(_:)),"f"))
         return menu
     }
+    private static func view()->NSMenu {
+        let menu=NSMenu(title:"View")
+        menu.addItem(item("Show Playlist",#selector(PlayerWindow.togglePlaylist(_:)),"s",[.command,.control]))
+        menu.addItem(.separator())
+        menu.addItem(item("Zoom In",#selector(PlayerWindow.zoomInPicture(_:)),"+"))
+        menu.addItem(item("Zoom Out",#selector(PlayerWindow.zoomOutPicture(_:)),"-"))
+        menu.addItem(item("Actual Size",#selector(PlayerWindow.wholePicture(_:)),"0"))
+        menu.addItem(.separator())
+        menu.addItem(item("Enter Full Screen",#selector(NSWindow.toggleFullScreen(_:)),"f",[.command,.control]))
+        return menu
+    }
+    /// Playing. Space, the arrow keys and F also work without ⌘ (see PlayerKeys).
+    private static func controls()->NSMenu {
+        let menu=NSMenu(title:"Controls")
+        menu.addItem(item("Play",#selector(PlayerWindow.togglePlayback(_:))))
+        menu.addItem(item("Next",#selector(PlayerWindow.nextItem(_:)),arrow(NSRightArrowFunctionKey)))
+        menu.addItem(item("Previous",#selector(PlayerWindow.previousItem(_:)),arrow(NSLeftArrowFunctionKey)))
+        menu.addItem(.separator())
+        menu.addItem(item("Volume Up",#selector(PlayerWindow.volumeUp(_:)),arrow(NSUpArrowFunctionKey)))
+        menu.addItem(item("Volume Down",#selector(PlayerWindow.volumeDown(_:)),arrow(NSDownArrowFunctionKey)))
+        menu.addItem(item("Mute",#selector(PlayerWindow.toggleMute(_:)),arrow(NSDownArrowFunctionKey),[.command,.option]))
+        menu.addItem(.separator())
+        menu.addItem(item("Shuffle",#selector(PlayerWindow.toggleShuffle(_:))))
+        return menu
+    }
+    private static func arrow(_ key:Int)->String { String(Character(UnicodeScalar(UInt16(key))!)) }
     private static func window()->NSMenu {
         let menu=NSMenu(title:"Window")
         menu.addItem(item("Minimize",#selector(NSWindow.performMiniaturize(_:)),"m"))
@@ -55,6 +97,8 @@ import AppKit
         menu.addItem(item("Bring All to Front",#selector(NSApplication.arrangeInFront(_:))))
         return menu
     }
-    private static func item(_ title:String,_ action:Selector,_ key:String="")->NSMenuItem { NSMenuItem(title:title,action:action,keyEquivalent:key) }
+    private static func item(_ title:String,_ action:Selector,_ key:String="",_ modifiers:NSEvent.ModifierFlags = .command)->NSMenuItem {
+        let item=NSMenuItem(title:title,action:action,keyEquivalent:key);item.keyEquivalentModifierMask=modifiers;return item
+    }
     private static func submenu(_ menu:NSMenu)->NSMenuItem { let item=NSMenuItem(title:menu.title,action:nil,keyEquivalent:"");item.submenu=menu;return item }
 }

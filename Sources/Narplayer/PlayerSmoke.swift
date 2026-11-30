@@ -85,6 +85,34 @@ import NarplayerCore
                 log.append("zoom \(kind.rawValue) → model \(String(format:"%.2f",modelScale)) layer \(String(format:"%.2f",layerScale)) pan-limited=\(inside) reset=\(model.zoom.scale == 1 && model.zoom.offset == .zero)")
             }
         }
+        // Menu keys: ⌘↓ ⌘↑ change the volume, ⌃⌘S shows the list, ⌘F puts the cursor in the search field,
+        // and there ⌘⌫ deletes the text instead of moving the file to the Trash.
+        if let window=NSApp.windows.first(where:{ $0.isVisible && $0 is PlayerWindow }),let menu=NSApp.mainMenu,
+           let index=model.navigator.items.firstIndex(where:{ $0.kind != .photo }) {
+            model.jump(to:index);_=await state()
+            NSApp.activate(ignoringOtherApps:true)
+            window.makeKeyAndOrderFront(nil);window.makeFirstResponder(nil);model.listShown=false
+            for _ in 0..<30 { if NSApp.keyWindow === window { break };await sleep(0.1) }
+            func key(_ key:Int,_ flags:NSEvent.ModifierFlags,code:UInt16)->NSEvent? {
+                let text=String(Character(UnicodeScalar(UInt16(key))!))
+                let arrow=key >= NSUpArrowFunctionKey && key <= NSRightArrowFunctionKey
+                return NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:arrow ? flags.union([.function,.numericPad]):flags,timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:code)
+            }
+            // Through the event queue, as a real key press: the key monitor first, then the menu.
+            func press(_ k:Int,_ flags:NSEvent.ModifierFlags,code:UInt16) async { if let event=key(k,flags,code:code) { NSApp.postEvent(event,atStart:false) };await sleep(0.3) }
+            let volume=model.volume
+            await press(NSDownArrowFunctionKey,.command,code:125);let down=model.volume
+            await press(NSUpArrowFunctionKey,.command,code:126);let up=model.volume
+            await press(Int(Character("s").asciiValue!),[.command,.control],code:1);let listOpen=model.listShown
+            await press(Int(Character("f").asciiValue!),.command,code:3);await sleep(0.5)
+            let typing=window.firstResponder is NSTextView
+            (window.firstResponder as? NSTextView)?.insertText("abc",replacementRange:NSRange(location:NSNotFound,length:0));await sleep(0.2)
+            let typed=model.search,count=model.navigator.items.count
+            await press(127,.command,code:51)
+            let menuReady=menu.items.map(\.title).joined(separator:",")
+            log.append("keys   volume \(String(format:"%.1f",volume))→\(String(format:"%.1f",down))→\(String(format:"%.1f",up)) list=\(listOpen) search-focused=\(typing) typed=\(typed) after-⌘⌫=\"\(model.search)\" items \(count)→\(model.navigator.items.count) menus=\(menuReady)")
+            model.volume=volume;model.search="";window.makeFirstResponder(nil);model.listShown=false
+        }
         // The beat views: the song's beats are found, and each view draws (a picture of each, from 60 s in).
         if let window=NSApp.windows.first(where:{ $0.isVisible && $0 is PlayerWindow }),let index=model.navigator.items.firstIndex(where:{ $0.kind == .audio }) {
             model.jump(to:index);_=await state()

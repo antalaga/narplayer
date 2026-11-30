@@ -26,6 +26,54 @@ final class PlayerWindow:NSWindow {
         }
     }
     override func close() { model.stop();model.stopIndexing();super.close();onClose();onClose={} }
+
+    // MARK: Menu commands for the item on screen
+
+    var current:Int? { model.navigator.current.flatMap { model.navigator.items.indices.contains($0) ? $0:nil } }
+    /// While the search field has the cursor, keys such as ⌘⌫ and ⌘← edit the text, so these commands are off.
+    var typing:Bool { firstResponder is NSTextView }
+    @objc func showInFinder(_ sender:Any?) { if let current { NSWorkspace.shared.activateFileViewerSelecting([model.navigator.items[current].url]) } }
+    @objc func moveToTrash(_ sender:Any?) { if let current { model.moveToTrash(current) } }
+    @objc func showInfo(_ sender:Any?) {
+        guard let current else { return }
+        let lines=model.details(current).components(separatedBy:"\n")
+        let alert=NSAlert();alert.messageText=lines.first ?? "";alert.informativeText=lines.dropFirst().joined(separator:"\n")
+        alert.icon=NSWorkspace.shared.icon(forFile:model.navigator.items[current].url.path)
+        alert.beginSheetModal(for:self)
+    }
+    /// ⌘C copies the file, to paste in Finder, Mail or Messages.
+    @objc func copy(_ sender:Any?) {
+        guard let current else { return }
+        let pasteboard=NSPasteboard.general;pasteboard.clearContents();pasteboard.writeObjects([model.navigator.items[current].url as NSURL])
+        model.showNote("Copied")
+    }
+    @objc func findInList(_ sender:Any?) { model.searchRequest+=1 }
+    @objc func togglePlaylist(_ sender:Any?) { model.listShown.toggle() }
+    @objc func zoomInPicture(_ sender:Any?) { model.zoomStep(1) }
+    @objc func zoomOutPicture(_ sender:Any?) { model.zoomStep(-1) }
+    @objc func wholePicture(_ sender:Any?) { model.resetZoom() }
+    @objc func togglePlayback(_ sender:Any?) { model.togglePlay() }
+    @objc func nextItem(_ sender:Any?) { model.next() }
+    @objc func previousItem(_ sender:Any?) { model.previous() }
+    @objc func volumeUp(_ sender:Any?) { model.changeVolume(by:0.1) }
+    @objc func volumeDown(_ sender:Any?) { model.changeVolume(by:-0.1) }
+    @objc func toggleMute(_ sender:Any?) { model.toggleMute() }
+    @objc func toggleShuffle(_ sender:Any?) { model.shuffle.toggle() }
+    override func validateMenuItem(_ item:NSMenuItem)->Bool {
+        let kind=current.map { model.navigator.items[$0].kind },count=model.navigator.items.count
+        switch item.action {
+        case #selector(showInFinder(_:)),#selector(showInfo(_:)),#selector(copy(_:)): return kind != nil
+        case #selector(moveToTrash(_:)): return kind != nil && !typing
+        case #selector(togglePlaylist(_:)): item.title=model.listShown ? "Hide Playlist":"Show Playlist";return true
+        case #selector(zoomInPicture(_:)),#selector(zoomOutPicture(_:)),#selector(wholePicture(_:)): return model.canZoom && !typing
+        case #selector(togglePlayback(_:)): item.title=model.playing ? "Pause":"Play";return kind == .video || kind == .audio
+        case #selector(nextItem(_:)),#selector(previousItem(_:)): return count>1 && !typing
+        case #selector(volumeUp(_:)),#selector(volumeDown(_:)): return kind != nil && kind != .photo && !typing
+        case #selector(toggleMute(_:)): item.state=model.muted ? .on:.off;return kind != nil && kind != .photo && !typing
+        case #selector(toggleShuffle(_:)): item.state=model.shuffle ? .on:.off;return count>2
+        default: return super.validateMenuItem(item)
+        }
+    }
 }
 
 /// Opening with a recent item goes to the player, not to a document.
@@ -148,6 +196,15 @@ final class RecentItems:NSDocumentController {
         + − 0: zoom in, out, whole picture (also pinch or ⌘-scroll)
         Click a song: change the song view
         Esc: leave full screen, close the volume or the list
+
+        ⌘↑ ⌘↓: volume up or down, ⌥⌘↓: mute
+        ⌘⌫: move the file to the Trash
+        ⌘C: copy the file (to paste in Finder, Mail or Messages)
+        ⌘I: details of the file
+        ⇧⌘R: show the file in Finder
+        ⌘F: search the list
+        ⌃⌘S: show or hide the list
+        ⌃⌘F: full screen
         """
         alert.runModal()
     }

@@ -37,6 +37,10 @@ import UniformTypeIdentifiers
     @Published var muted:Bool { didSet { player?.isMuted=muted;UserDefaults.standard.set(muted,forKey:"playerMuted") } }
     /// The playlist search: names, folders, and song and video tags, inside the chosen filter.
     @Published var search=""
+    /// The playlist beside the picture. It is always closed when the player opens.
+    @Published var listShown=false
+    /// Goes up by one to open the list and put the cursor in its search field (⌘F).
+    @Published var searchRequest=0
     /// What the playlist shows for each file: title, artist, album, length, size. Read in the background.
     @Published private(set) var info:[URL:ItemInfo]=[:]
     private var infoTask:Task<Void,Never>?
@@ -132,6 +136,16 @@ import UniformTypeIdentifiers
         // Find the item again: the list can change while the file moves.
         if let now=navigator.items.firstIndex(where:{ $0.url == url }) { remove([now]) }
         showNote("Moved to the Trash")
+    }
+    /// Volume up or down by `step`, with a short note on screen. A change of volume ends mute.
+    func changeVolume(by step:Float) {
+        guard item?.kind != .photo else { return }
+        volume=min(1,max(0,volume+step));if muted { muted=false }
+        showNote("Volume \(Int((volume*100).rounded())) %")
+    }
+    func toggleMute() {
+        guard item?.kind != .photo else { return }
+        muted.toggle();showNote(muted ? "Sound off":"Sound on")
     }
     func stopIndexing() { infoTask?.cancel();infoTask=nil }
     /// Reads the details of every file not read yet, a few at a time.
@@ -283,7 +297,6 @@ struct MediaPlayerView:View {
     @State private var dragSoFar=CGSize.zero
     @State private var hideTask:Task<Void,Never>?
     /// The list is always closed when the player opens. Its width stays as it was left.
-    @State private var listShown=false
     @State private var listWidth=CGFloat(min(560,max(220,UserDefaults.standard.object(forKey:"playerListWidth") as? Double ?? 300)))
     @State private var widthAtStart:CGFloat=0
     @State private var resizing=false
@@ -293,9 +306,10 @@ struct MediaPlayerView:View {
     /// Opens with the playlist shown (for the screen audit).
     var openList=false
     @State private var pointerInList=false
+    @FocusState private var searchFocused:Bool
     var body:some View {
         HStack(spacing:0) {
-            if listShown { playlist.frame(width:listWidth).transition(.move(edge:.leading)) }
+            if model.listShown { playlist.frame(width:listWidth).transition(.move(edge:.leading)) }
             ZStack {
                 Color.black
                 content.contentShape(Rectangle())
@@ -325,14 +339,19 @@ struct MediaPlayerView:View {
         }
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme,.dark)
-        .animation(.easeOut(duration:0.18),value:listShown)
+        .animation(.easeOut(duration:0.18),value:model.listShown)
         .background(PlayerKeys(onKey:{ handle($0) },onZoomEvent:{ event,anchor in zoomEvent(event,anchor:anchor) },onScroll:{ step in
             guard !pointerInList else { return false }
             if step>0 { model.next() } else { model.previous() };return true
         }))
         // Minimize keeps the player going; only closing the window stops it (see PlayerWindows).
-        .onAppear { if !started { started=true;model.load() };updateBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
+        .onAppear { if !started { started=true;model.load() };updateBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { model.listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
         .onChange(of:volumeShown) { _ in updateBar() }
+        // ⌘F: the list opens first, then the search field takes the cursor.
+        .onChange(of:model.searchRequest) { _ in
+            model.listShown=true
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.25) { searchFocused=true }
+        }
     }
     @ViewBuilder var content:some View {
         switch model.item?.kind {
@@ -367,7 +386,7 @@ struct MediaPlayerView:View {
                 .opacity(timed ? 1:0).allowsHitTesting(timed).accessibilityHidden(!timed)
             HStack(spacing:0) {
                 HStack(spacing:6) {
-                    toggle("list.bullet",on:listShown,help:"Playlist") { listShown.toggle() }
+                    toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
                     Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.85)).padding(.leading,4)
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 HStack(spacing:10) {
@@ -400,13 +419,13 @@ struct MediaPlayerView:View {
             VStack(spacing:10) {
                 HStack(spacing:6) {
                     Image(systemName:"magnifyingglass").font(.system(size:12)).foregroundStyle(.white.opacity(0.55))
-                    TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13))
+                    TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13)).focused($searchFocused)
                     if !model.search.isEmpty {
                         Button { model.search="" } label:{ Image(systemName:"xmark.circle.fill").foregroundStyle(.white.opacity(0.55)) }.buttonStyle(.plain).help("Clear the search")
                     }
                 }.padding(.horizontal,10).padding(.vertical,7).background(Color.white.opacity(0.09),in:RoundedRectangle(cornerRadius:8,style:.continuous))
                     .frame(maxWidth:.infinity)
-                    .modifier(TrailingButton(symbol:"xmark",help:"Close the list") { listShown=false })
+                    .modifier(TrailingButton(symbol:"xmark",help:"Close the list") { model.listShown=false })
                 // Only the kinds that are in the selection; nothing to choose when there is one kind.
                 if !model.navigator.filters.isEmpty {
                     Picker("Show",selection:Binding(get:{ model.filter },set:{ model.filter=$0 })) {
@@ -551,7 +570,7 @@ struct MediaPlayerView:View {
             // Esc steps back one level and never closes the player: full screen, then the volume, then the list.
             if let window=NSApp.keyWindow,window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
             else if volumeShown { volumeShown=false }
-            else if listShown { listShown=false }
+            else if model.listShown { model.listShown=false }
             else { return false }
         }
         return true
@@ -658,6 +677,12 @@ struct PlayerKeys:NSViewRepresentable {
             guard window != nil else { return }
             if let keys=NSEvent.addLocalMonitorForEvents(matching:.keyDown,handler:{ [weak self] event in
                 guard let self,let window=self.window,event.window === window,window.isKeyWindow else { return event }
+                // In the search field, ⌘⌫ and ⌘ + an arrow edit the text. The menu would take them first
+                // (it takes a key even for a greyed-out item), so they go straight to the field.
+                if let field=window.firstResponder as? NSTextView,event.modifierFlags.contains(.command),
+                   event.modifierFlags.intersection([.control]).isEmpty,[51,117,123,124,125,126].contains(event.keyCode) {
+                    field.keyDown(with:event);return nil
+                }
                 // + − 0 (also with ⌘, and on the keypad) zoom in, out, and back to the whole picture.
                 if !(window.firstResponder is NSTextView),event.modifierFlags.intersection([.control,.option]).isEmpty {
                     let zoomKey:Key?
