@@ -2,7 +2,7 @@
 <h1 align="center">Narplayer</h1>
 <p align="center">Photos, videos and music, one after another.</p>
 
-Narplayer is a native macOS player for a mix of photos, videos and music. Open a few files or a whole folder and move through them with the arrow keys or the scroll wheel.
+Narplayer is a native macOS player for a mix of photos, videos and music. Open a few files or a whole folder and move through them with the arrow keys or the scroll wheel. Open one file and the other media in its folder come with it (not the folders above or inside it). Open a few files and only those play.
 
 - **Playlist:** search, filter by kind (photos, videos, audio), shuffle, add and remove items. Right-click an item to move its file to the Trash.
 - **Songs:** cover art, five moving wave views drawn from the song's real loudness, or four views that hit with its beats (shockwave, fireworks, tunnel, glitch). Click to change the view.

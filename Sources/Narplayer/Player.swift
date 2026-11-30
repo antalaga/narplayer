@@ -51,13 +51,14 @@ import UniformTypeIdentifiers
     private var jumpCount=0,jumpDirection=0,lastJump=Date.distantPast
     private var noteTask:Task<Void,Never>?
 
-    /// `visual` picks the song view without saving it (for the screen audit).
-    init(items:[PlayItem],visual:Int?=nil) {
+    /// `start` is the item to show first (also with shuffle on). `visual` picks the song view without saving it (for the screen audit).
+    init(items:[PlayItem],start:Int?=nil,visual:Int?=nil) {
         let defaults=UserDefaults.standard
         navigator=PlayNavigator(items:items,filter:.all,shuffle:defaults.bool(forKey:"playerShuffle"),repeats:true)
         self.visual=(visual ?? defaults.integer(forKey:"playerVisual")) % Self.visuals
         volume=defaults.object(forKey:"playerVolume") as? Float ?? 1
         muted=defaults.bool(forKey:"playerMuted")
+        if let start { navigator.jump(to:start) }
     }
     var item:PlayItem? { navigator.item }
     var shuffle:Bool {

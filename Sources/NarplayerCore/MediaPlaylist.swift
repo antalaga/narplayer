@@ -65,10 +65,30 @@ public enum MediaPlaylist {
             } else { files.append(url) }
             if files.count>limit*2 { break }
         }
+        return Array(media(files).prefix(limit))
+    }
+    /// A single file opens with the media beside it: the files in the same folder (not in the folders
+    /// above or inside it), sorted by name. `start` is the place of the opened file. Nil when the file
+    /// is not media or is not in the list (a hidden file, or the video half of a Live Photo): it then opens alone.
+    public static func folder(around file:URL,limit:Int=5000)->(items:[PlayItem],start:Int)? {
+        guard PlayItem.Kind.detect(file) != nil else { return nil }
+        let found=(try? FileManager.default.contentsOfDirectory(at:file.deletingLastPathComponent(),includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants,.skipsSubdirectoryDescendants])) ?? []
+        let files=found.filter { (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        let items=media(files)
+        let target=file.resolvingSymlinksInPath().path
+        guard let index=items.firstIndex(where:{ $0.url.resolvingSymlinksInPath().path == target }) else { return nil }
+        // A very full folder: the part around the opened file.
+        guard items.count>limit else { return (items,index) }
+        let low=max(0,min(index-limit/2,items.count-limit))
+        return (Array(items[low..<low+limit]),index-low)
+    }
+    /// The media files, in the same order. The video half of an iPhone Live Photo is left out when its photo is there.
+    static func media(_ files:[URL])->[PlayItem] {
         var items=files.compactMap { url in PlayItem.Kind.detect(url).map { PlayItem(url:url,kind:$0) } }
         let photos=Set(items.filter { $0.kind == .photo }.map { $0.url.deletingPathExtension().path.lowercased() })
         items.removeAll { $0.kind == .video && $0.url.pathExtension.lowercased() == "mov" && photos.contains($0.url.deletingPathExtension().path.lowercased()) }
-        return Array(items.prefix(limit))
+        return items
     }
     public static func containsMedia(_ urls:[URL])->Bool {
         urls.contains { url in

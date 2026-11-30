@@ -138,7 +138,11 @@ final class RecentItems:NSDocumentController {
 
     /// Plays photos, videos and music in a new window. A folder plays the media inside it.
     func open(_ urls:[URL],remember:Bool=true) {
-        let items=MediaPlaylist.items(from:urls)
+        // One file opens with the other media in its folder, starting at that file.
+        var items:[PlayItem],start:Int?=nil
+        if urls.count == 1,(try? urls[0].resourceValues(forKeys:[.isDirectoryKey]).isDirectory) != true,let around=MediaPlaylist.folder(around:urls[0]) {
+            items=around.items;start=around.start
+        } else { items=MediaPlaylist.items(from:urls) }
         guard !items.isEmpty else {
             let alert=NSAlert();alert.messageText="There are no photos, videos or music to play here."
             alert.informativeText=urls.map(\.lastPathComponent).prefix(3).joined(separator:", ");alert.runModal()
@@ -146,7 +150,7 @@ final class RecentItems:NSDocumentController {
             return
         }
         if remember { for url in urls.prefix(10) { NSDocumentController.shared.noteNewRecentDocumentURL(url) } }
-        let window=PlayerWindow(model:PlayerModel(items:items))
+        let window=PlayerWindow(model:PlayerModel(items:items,start:start))
         windows.append(window)
         window.onClose={ [weak self,weak window] in self?.windows.removeAll { $0 === window } }
         // A new window steps down and right from the last one, so it does not hide it exactly.
