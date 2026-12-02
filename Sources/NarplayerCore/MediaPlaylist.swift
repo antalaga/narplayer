@@ -39,11 +39,17 @@ public enum PlaySearch {
     public static func fold(_ text:String)->String {
         text.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX")).replacingOccurrences(of:"ı",with:"i")
     }
-    public static func matches(_ query:String,_ fields:[String])->Bool {
-        let words=fold(query).split(whereSeparator:{ $0.isWhitespace })
+    /// The words of a search, folded once. A list can then check many items without folding the query again.
+    public static func words(_ query:String)->[Substring] {
+        fold(query).split(whereSeparator:{ $0.isWhitespace })
+    }
+    public static func matches(_ words:[Substring],_ fields:[String])->Bool {
         guard !words.isEmpty else { return true }
         let haystack=fold(fields.joined(separator:" "))
         return words.allSatisfy { haystack.contains($0) }
+    }
+    public static func matches(_ query:String,_ fields:[String])->Bool {
+        matches(words(query),fields)
     }
     /// The file name with its type, and the two folders above it.
     public static func pathFields(_ url:URL)->[String] {
@@ -55,15 +61,27 @@ public enum PlaySearch {
 public enum MediaPlaylist {
     /// Media files in the order given. A folder adds the media inside it (and its subfolders), sorted by name.
     /// Other files are left out. The video half of an iPhone Live Photo is left out when its photo is there.
+    /// A very large folder is read up to twice `limit` files, then sorted, so the scan stays bounded.
     public static func items(from urls:[URL],limit:Int=5000)->[PlayItem] {
+        guard limit>0 else { return [] }
+        let cap=limit*2
         var files:[URL]=[]
         for url in urls {
             if (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true,!["rtfd","pages"].contains(url.pathExtension.lowercased()) {
-                let found=FileManager.default.enumerator(at:url,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants])?
-                    .compactMap { $0 as? URL }.filter { (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true } ?? []
+                guard files.count<cap else { break }
+                let remaining=cap-files.count
+                var found:[URL]=[]
+                if let enumerator=FileManager.default.enumerator(at:url,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) {
+                    while let next=enumerator.nextObject() {
+                        guard let file=next as? URL else { continue }
+                        guard (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else { continue }
+                        found.append(file)
+                        if found.count>=remaining { break }
+                    }
+                }
                 files += found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
             } else { files.append(url) }
-            if files.count>limit*2 { break }
+            if files.count>=cap { break }
         }
         return Array(media(files).prefix(limit))
     }
@@ -71,17 +89,21 @@ public enum MediaPlaylist {
     /// above or inside it), sorted by name. `start` is the place of the opened file. Nil when the file
     /// is not media or is not in the list (a hidden file, or the video half of a Live Photo): it then opens alone.
     public static func folder(around file:URL,limit:Int=5000)->(items:[PlayItem],start:Int)? {
-        guard PlayItem.Kind.detect(file) != nil else { return nil }
+        guard limit>0,PlayItem.Kind.detect(file) != nil else { return nil }
         let found=(try? FileManager.default.contentsOfDirectory(at:file.deletingLastPathComponent(),includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants,.skipsSubdirectoryDescendants])) ?? []
         let files=found.filter { (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        let items=media(files)
         let target=file.resolvingSymlinksInPath().path
+        guard let fileIndex=files.firstIndex(where:{ $0.resolvingSymlinksInPath().path == target }) else { return nil }
+        // A very full folder: build only the part around the opened file.
+        let window=max(limit*2,limit+2)
+        let low=max(0,min(fileIndex-window/2,max(0,files.count-window)))
+        let high=min(files.count,low+window)
+        let items=media(Array(files[low..<high]))
         guard let index=items.firstIndex(where:{ $0.url.resolvingSymlinksInPath().path == target }) else { return nil }
-        // A very full folder: the part around the opened file.
         guard items.count>limit else { return (items,index) }
-        let low=max(0,min(index-limit/2,items.count-limit))
-        return (Array(items[low..<low+limit]),index-low)
+        let start=max(0,min(index-limit/2,items.count-limit))
+        return (Array(items[start..<start+limit]),index-start)
     }
     /// The media files, in the same order. The video half of an iPhone Live Photo is left out when its photo is there.
     static func media(_ files:[URL])->[PlayItem] {
@@ -128,7 +150,11 @@ public struct PlayNavigator:Sendable {
     }
     public var item:PlayItem? { current.map { items[$0] } }
     /// The place of the current item among the visible ones, from 1, and their count.
-    public var place:(index:Int,count:Int) { let list=visible;return ((current.flatMap { list.firstIndex(of:$0) } ?? 0)+1,list.count) }
+    public var place:(index:Int,count:Int) {
+        let list=visible
+        guard let current,let at=list.firstIndex(of:current) else { return (0,list.count) }
+        return (at+1,list.count)
+    }
 
     @discardableResult public mutating func next()->Bool {
         let list=visible

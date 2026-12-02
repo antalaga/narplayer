@@ -18,7 +18,7 @@ import NarplayerCore
             await sleep(1.2)
             let kind=model.item?.kind.rawValue ?? "none"
             let shown=model.image != nil ? "image":model.player != nil ? "player":"nothing"
-            let moving=model.player.map { $0.rate != 0 && model.time>0.2 } ?? false
+            let moving=model.player.map { $0.rate != 0 && model.clock.time>0.2 } ?? false
             return "\(model.counter) kind=\(kind) shown=\(shown) playing=\(moving) failure=\(model.failure ?? "-")"
         }
         log.append("start  "+(await state()))
@@ -28,12 +28,12 @@ import NarplayerCore
         model.previous();log.append("shuffle← "+(await state()))
         model.shuffle=false
         // ↑ ↑ ↓: the jump grows, then starts again at 5 s when the direction changes.
-        let before=model.time
+        let before=model.clock.time
         model.jump(forward:true);let first=model.jumpNote ?? "-"
         model.jump(forward:true);let second=model.jumpNote ?? "-"
         model.jump(forward:false);let back=model.jumpNote ?? "-"
         await sleep(0.5)
-        log.append("jumps  \(first) \(second) \(back) time \(Int(before))→\(Int(model.time))")
+        log.append("jumps  \(first) \(second) \(back) time \(Int(before))→\(Int(model.clock.time))")
         // A click cycles the song views: picture, five waves, black, and back to the start.
         let start=model.visual;var seen:[Int]=[]
         for _ in 0..<PlayerModel.visuals { model.nextVisual();seen.append(model.visual);await sleep(0.2) }
@@ -50,13 +50,13 @@ import NarplayerCore
         log.append("volume \(model.player?.volume ?? -1) muted=\(model.player?.isMuted ?? false)")
         model.muted=false
         let playing=model.item?.url.lastPathComponent ?? "-",count=model.navigator.items.count
-        if let first=model.navigator.items.first?.url { model.add([first]) }
+        if let first=model.navigator.items.first?.url { await model.addAsync([first]) }
         log.append("add same file → \(model.navigator.items.count-count) new")
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent("narplayer-smoke",isDirectory:true)
         try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         let copy=folder.appendingPathComponent("added copy.\(model.navigator.items[0].url.pathExtension)")
         try? FileManager.default.removeItem(at:copy);try? FileManager.default.copyItem(at:model.navigator.items[0].url,to:copy)
-        model.add([copy])
+        await model.addAsync([copy])
         log.append("add new file → \(model.navigator.items.count) items, still \(model.item?.url.lastPathComponent ?? "-") (was \(playing))")
         if let current=model.navigator.current { model.remove([current]) }
         log.append("remove current → "+(await state()))

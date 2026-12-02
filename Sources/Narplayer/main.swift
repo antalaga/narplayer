@@ -25,7 +25,7 @@ final class PlayerWindow:NSWindow {
             self?.title=url?.lastPathComponent ?? "Narplayer";self?.representedURL=url
         }
     }
-    override func close() { model.stop();model.stopIndexing();super.close();onClose();onClose={} }
+    override func close() { model.close();super.close();onClose();onClose={} }
 
     // MARK: Menu commands for the item on screen
 
@@ -66,7 +66,7 @@ final class PlayerWindow:NSWindow {
         case #selector(moveToTrash(_:)): return kind != nil && !typing
         case #selector(togglePlaylist(_:)): item.title=model.listShown ? "Hide Playlist":"Show Playlist";return true
         case #selector(zoomInPicture(_:)),#selector(zoomOutPicture(_:)),#selector(wholePicture(_:)): return model.canZoom && !typing
-        case #selector(togglePlayback(_:)): item.title=model.playing ? "Pause":"Play";return kind == .video || kind == .audio
+        case #selector(togglePlayback(_:)): item.title=model.clock.playing ? "Pause":"Play";return kind == .video || kind == .audio
         case #selector(nextItem(_:)),#selector(previousItem(_:)): return count>1 && !typing
         case #selector(volumeUp(_:)),#selector(volumeDown(_:)): return kind != nil && kind != .photo && !typing
         case #selector(toggleMute(_:)): item.state=model.muted ? .on:.off;return kind != nil && kind != .photo && !typing
@@ -137,12 +137,24 @@ final class RecentItems:NSDocumentController {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
 
     /// Plays photos, videos and music in a new window. A folder plays the media inside it.
+    /// The folder scan runs off the main actor, so a large folder does not freeze the app.
     func open(_ urls:[URL],remember:Bool=true) {
-        // One file opens with the other media in its folder, starting at that file.
-        var items:[PlayItem],start:Int?=nil
-        if urls.count == 1,(try? urls[0].resourceValues(forKeys:[.isDirectoryKey]).isDirectory) != true,let around=MediaPlaylist.folder(around:urls[0]) {
-            items=around.items;start=around.start
-        } else { items=MediaPlaylist.items(from:urls) }
+        Task { [weak self] in
+            guard let self else { return }
+            let built=await Self.items(for:urls)
+            self.present(items:built.items,start:built.start,urls:urls,remember:remember)
+        }
+    }
+    /// Builds the playlist in the background. One file opens with the other media in its folder.
+    nonisolated static func items(for urls:[URL]) async -> (items:[PlayItem],start:Int?) {
+        await Task.detached(priority:.userInitiated) {
+            if urls.count == 1,(try? urls[0].resourceValues(forKeys:[.isDirectoryKey]).isDirectory) != true,let around=MediaPlaylist.folder(around:urls[0]) {
+                return (around.items,around.start)
+            }
+            return (MediaPlaylist.items(from:urls),nil)
+        }.value
+    }
+    private func present(items:[PlayItem],start:Int?,urls:[URL],remember:Bool) {
         guard !items.isEmpty else {
             let alert=NSAlert();alert.messageText="There are no photos, videos or music to play here."
             alert.informativeText=urls.map(\.lastPathComponent).prefix(3).joined(separator:", ");alert.runModal()

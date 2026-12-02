@@ -33,4 +33,10 @@ final class MediaPlaylistTests:XCTestCase {
         XCTAssertEqual(names(around.items),["live.heic","song.mp3"])
         XCTAssertEqual(around.start,1)
     }
+    /// A very large folder stops reading after twice the limit.
+    func testLargeFolderScanIsCapped() throws {
+        for i in 0..<20 { try Data().write(to:folder.appendingPathComponent("extra\(i).jpg")) }
+        let items=MediaPlaylist.items(from:[folder],limit:3)
+        XCTAssertLessThanOrEqual(items.count,3)
+    }
 }

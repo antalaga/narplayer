@@ -75,6 +75,12 @@ final class PlayNavigatorTests:XCTestCase {
         XCTAssertEqual(navigator.current,1)
         XCTAssertEqual(navigator.place.count,5)
     }
+    func testPlaceIsZeroWhenTheListIsEmpty() {
+        var navigator=PlayNavigator(items:Array(items.prefix(1)))
+        XCTAssertTrue(navigator.remove([0]))
+        XCTAssertEqual(navigator.place.index,0)
+        XCTAssertEqual(navigator.place.count,0)
+    }
     func testRemoveMovesToTheNextItemWhenTheCurrentOneGoes() {
         var navigator=PlayNavigator(items:items)
         navigator.jump(to:3)

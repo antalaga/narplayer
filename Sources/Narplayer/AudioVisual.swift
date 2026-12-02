@@ -6,27 +6,32 @@ import NarplayerCore
 /// The moving styles show no title: only the picture view does.
 struct AudioVisual:View {
     @ObservedObject var model:PlayerModel
+    @ObservedObject var clock:PlaybackClock
     var body:some View {
         switch model.visual {
         case 0: picture
         case 10: Color.black
         default:
-            TimelineView(.animation) { timeline in
-                Canvas { context,size in
-                    let phase=timeline.date.timeIntervalSinceReferenceDate
-                    switch model.visual {
-                    case 1: bars(context,size)
-                    case 2: scope(context,size,phase:phase)
-                    case 3: ring(context,size,phase:phase)
-                    case 4: scrolling(context,size)
-                    case 5: pulse(context,size,phase:phase)
-                    case 6: shockwave(context,size,phase:phase)
-                    case 7: fireworks(context,size)
-                    case 8: tunnel(context,size,phase:phase)
-                    default: glitch(context,size,phase:phase)
-                    }
+            if clock.playing {
+                TimelineView(.animation(minimumInterval:1.0/30.0)) { timeline in
+                    Canvas { context,size in draw(context,size,phase:timeline.date.timeIntervalSinceReferenceDate) }
                 }
+            } else {
+                Canvas { context,size in draw(context,size,phase:0) }
             }
+        }
+    }
+    private func draw(_ context:GraphicsContext,_ size:CGSize,phase:Double) {
+        switch model.visual {
+        case 1: bars(context,size)
+        case 2: scope(context,size,phase:phase)
+        case 3: ring(context,size,phase:phase)
+        case 4: scrolling(context,size)
+        case 5: pulse(context,size,phase:phase)
+        case 6: shockwave(context,size,phase:phase)
+        case 7: fireworks(context,size)
+        case 8: tunnel(context,size,phase:phase)
+        default: glitch(context,size,phase:phase)
         }
     }
     var picture:some View {
@@ -48,7 +53,7 @@ struct AudioVisual:View {
     /// The peak index at the playhead.
     var position:Int {
         guard !model.peaks.isEmpty,model.duration>0 else { return 0 }
-        return min(model.peaks.count-1,max(0,Int(model.time/model.duration*Double(model.peaks.count))))
+        return min(model.peaks.count-1,max(0,Int(clock.time/model.duration*Double(model.peaks.count))))
     }
     /// Loudness from 0 to 1, `offset` bins from the playhead. Square root makes quiet parts visible.
     func level(_ offset:Int)->CGFloat {
@@ -127,7 +132,7 @@ struct AudioVisual:View {
     var step:Double {
         let count=model.rhythm.energy.count
         guard count>0,model.duration>0 else { return 0 }
-        return min(Double(count-1),max(0,model.time/model.duration*Double(count)))
+        return min(Double(count-1),max(0,clock.time/model.duration*Double(count)))
     }
     /// The length of one step in seconds.
     var stepSeconds:Double { model.rhythm.energy.isEmpty ? 0.05:max(0.005,model.duration/Double(model.rhythm.energy.count)) }

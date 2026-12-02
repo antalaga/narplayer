@@ -6,16 +6,20 @@ import QuickLookThumbnailing
 import NarplayerCore
 import UniformTypeIdentifiers
 
+/// Carries a decoded picture from the background task to the main actor. The image is made in the
+/// task and is only read after that, so the transfer is safe.
+private struct PictureBox:@unchecked Sendable {
+    let image:NSImage?
+}
+
 /// Plays a mix of photos, videos and sound, one after another.
 /// → or scroll down: next. ← or scroll up: previous. Space: play or pause. ↑ ↓: jump forward or back.
 @MainActor final class PlayerModel:ObservableObject {
-    @Published private(set) var navigator:PlayNavigator
+    @Published private(set) var navigator:PlayNavigator { didSet { refreshListed() } }
     @Published var image:NSImage?
     @Published var player:AVPlayer?
     @Published var preparing=false
     @Published var failure:String?
-    @Published var playing=false
-    @Published var time=0.0
     @Published var duration=0.0
     @Published var artwork:NSImage?
     @Published var title=""
@@ -36,17 +40,32 @@ import UniformTypeIdentifiers
     @Published var volume:Float { didSet { player?.volume=volume;UserDefaults.standard.set(volume,forKey:"playerVolume") } }
     @Published var muted:Bool { didSet { player?.isMuted=muted;UserDefaults.standard.set(muted,forKey:"playerMuted") } }
     /// The playlist search: names, folders, and song and video tags, inside the chosen filter.
-    @Published var search=""
+    @Published var search="" { didSet { refreshListed() } }
     /// The playlist beside the picture. It is always closed when the player opens.
     @Published var listShown=false
     /// Goes up by one to open the list and put the cursor in its search field (⌘F).
     @Published var searchRequest=0
     /// What the playlist shows for each file: title, artist, album, length, size. Read in the background.
-    @Published private(set) var info:[URL:ItemInfo]=[:]
+    @Published private(set) var info:[URL:ItemInfo]=[:] { didSet { refreshListed() } }
+    /// The rows of the playlist: the filtered items that match the search. Kept until something changes,
+    /// so a time update does not filter the whole list again.
+    @Published private(set) var listed:[Int]=[]
+    /// Time and play state. Views that show them observe this small object, not the whole model.
+    let clock=PlaybackClock()
+    /// The last few photos, already decoded, so going back is quick.
+    private let pictureCache:NSCache<NSURL,NSImage>={
+        let cache=NSCache<NSURL,NSImage>()
+        cache.countLimit=4
+        cache.totalCostLimit=256*1024*1024
+        return cache
+    }()
     private var infoTask:Task<Void,Never>?
+    private var closed=false
     static let visuals=11
     private var token=CancellationToken()
     private var endObserver:NSObjectProtocol?
+    private var failureObserver:NSObjectProtocol?
+    private var statusObserver:NSKeyValueObservation?
     private var generation=UUID()
     private var jumpCount=0,jumpDirection=0,lastJump=Date.distantPast
     private var noteTask:Task<Void,Never>?
@@ -59,11 +78,12 @@ import UniformTypeIdentifiers
         volume=defaults.object(forKey:"playerVolume") as? Float ?? 1
         muted=defaults.bool(forKey:"playerMuted")
         if let start { navigator.jump(to:start) }
+        refreshListed()
     }
     var item:PlayItem? { navigator.item }
     var shuffle:Bool {
         get { navigator.shuffle }
-        set { navigator.setShuffle(newValue);UserDefaults.standard.set(newValue,forKey:"playerShuffle");objectWillChange.send() }
+        set { navigator.setShuffle(newValue);UserDefaults.standard.set(newValue,forKey:"playerShuffle") }
     }
     var filter:PlayFilter {
         get { navigator.filter }
@@ -80,14 +100,21 @@ import UniformTypeIdentifiers
         if !navigator.filter.allows(navigator.items[index].kind) { navigator.setFilter(.all) }
         navigator.jump(to:index);load()
     }
-    /// The rows of the playlist: the filtered items that match the search.
-    var listed:[Int] {
+    /// The rows of the playlist: the filtered items that match the search. Rebuilt only when the
+    /// search, the filter, the list or the details change.
+    private func refreshListed() {
         let query=search.trimmingCharacters(in:.whitespaces)
-        guard !query.isEmpty else { return navigator.visible }
-        return navigator.visible.filter { index in
-            let url=navigator.items[index].url,tags=info[url]
-            return PlaySearch.matches(query,PlaySearch.pathFields(url)+[tags?.title,tags?.artist,tags?.album].compactMap { $0 })
+        let next:[Int]
+        if query.isEmpty {
+            next=navigator.visible
+        } else {
+            let words=PlaySearch.words(query)
+            next=navigator.visible.filter { index in
+                let url=navigator.items[index].url,tags=info[url]
+                return PlaySearch.matches(words,PlaySearch.pathFields(url)+[tags?.title,tags?.artist,tags?.album].compactMap { $0 })
+            }
         }
+        if next != listed { listed=next }
     }
     /// The name a row shows: the song or video title from its tags, else the file name.
     func title(_ index:Int)->String {
@@ -110,17 +137,23 @@ import UniformTypeIdentifiers
     }
     static func clock(_ seconds:Double)->String { let s=Int(max(0,seconds));return s >= 3600 ? String(format:"%d:%02d:%02d",s/3600,s%3600/60,s%60):String(format:"%d:%02d",s/60,s%60) }
 
-    /// Adds files at the end of the list; the current item keeps playing.
+    /// Adds files at the end of the list; the current item keeps playing. The folder scan runs
+    /// off the main actor, so a large folder does not freeze the window.
     func add(_ urls:[URL]) {
+        Task { await addAsync(urls) }
+    }
+    /// Adds files and waits for the scan. The self-test uses this to check the result at once.
+    func addAsync(_ urls:[URL]) async {
+        let items=await Task.detached(priority:.userInitiated) { MediaPlaylist.items(from:urls) }.value
+        guard !closed else { return }
         let before=navigator.current
-        guard navigator.append(MediaPlaylist.items(from:urls))>0 else { return }
-        objectWillChange.send()
+        guard navigator.append(items)>0 else { return }
         if before == nil { load() }
         readInfo()
     }
     /// Takes items out of the list. The files stay where they are.
     func remove(_ indices:Set<Int>) {
-        if navigator.remove(indices) { load() } else { objectWillChange.send() }
+        if navigator.remove(indices) { load() }
     }
     /// Moves the item's file to the Trash and takes it out of the list. The file can be put back from the Trash.
     func moveToTrash(_ index:Int) {
@@ -149,6 +182,8 @@ import UniformTypeIdentifiers
         muted.toggle();showNote(muted ? "Sound off":"Sound on")
     }
     func stopIndexing() { infoTask?.cancel();infoTask=nil }
+    /// The window is going away. Stop the player and refuse any scan that is still running.
+    func close() { closed=true;stop();stopIndexing() }
     /// Reads the details of every file not read yet, a few at a time.
     func readInfo() {
         guard infoTask == nil else { return }
@@ -167,9 +202,9 @@ import UniformTypeIdentifiers
 
     func togglePlay() {
         guard let player,item?.kind != .photo else { return }
-        if player.rate == 0 { if duration>0,time >= duration-0.05 { player.seek(to:.zero) };player.play() } else { player.pause() }
+        if player.rate == 0 { if duration>0,clock.time >= duration-0.05 { player.seek(to:.zero);clock.time=0 };player.play() } else { player.pause() }
     }
-    func seek(_ seconds:Double) { player?.seek(to:CMTime(seconds:seconds,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero);time=seconds }
+    func seek(_ seconds:Double) { player?.seek(to:CMTime(seconds:seconds,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero);clock.time=seconds }
     /// ↑ jumps forward and ↓ back. Quick presses in a row jump further: 5, 10, 15, 30, 60 seconds.
     func jump(forward:Bool) {
         guard let player,item?.kind != .photo else { return }
@@ -177,7 +212,7 @@ import UniformTypeIdentifiers
         if Date().timeIntervalSince(lastJump)>1.2 || direction != jumpDirection { jumpCount=0 }
         jumpCount+=1;jumpDirection=direction;lastJump=Date()
         let steps:[Double]=[5,10,15,30,60],amount=steps[min(jumpCount,steps.count)-1]
-        let now=player.currentTime().seconds.isFinite ? player.currentTime().seconds:time
+        let now=player.currentTime().seconds.isFinite ? player.currentTime().seconds:clock.time
         let target=max(0,min(max(0,duration-0.1),now+Double(direction)*amount))
         seek(target)
         jumpNote="\(forward ? "+":"−")\(Int(amount)) s"
@@ -220,24 +255,32 @@ import UniformTypeIdentifiers
     /// Shows the current item in the view that fits its kind.
     func load() {
         stop()
-        guard let item else { return }
         let current=UUID();generation=current
+        guard let item else { return }
         let cancel=CancellationToken();token=cancel
-        title=item.url.deletingPathExtension().lastPathComponent;artist="";artwork=nil;failure=nil;time=0;duration=0;peaks=[];rhythm=Rhythm()
+        title=item.url.deletingPathExtension().lastPathComponent;artist="";artwork=nil;failure=nil;duration=0;clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();preparing=false
         zoom=ZoomTransform()
         switch item.kind {
         case .photo:
             let url=item.url
+            if let cached=pictureCache.object(forKey:url as NSURL) {
+                image=cached
+                return
+            }
+            preparing=true
+            let maxPixel=Self.pictureMaxPixel
             Task {
-                let picture=await Task.detached(priority:.userInitiated) { Self.picture(url) }.value
-                guard generation == current else { return }
-                image=picture
-                if picture == nil { failure="This photo could not be opened." }
+                let box=await Task.detached(priority:.userInitiated) { PictureBox(image:Self.picture(url,maxPixel:maxPixel)) }.value
+                guard generation == current,!cancel.isCancelled else { return }
+                preparing=false
+                image=box.image
+                if let picture=box.image { pictureCache.setObject(picture,forKey:url as NSURL,cost:Self.pictureCost(picture)) }
+                else { failure="This photo could not be opened." }
             }
         case .video,.audio:
             preparing=true
             let url=item.url
-            Task {
+            Task { [self] in
                 // Narplayer plays what macOS plays. Other files show why they cannot play.
                 if let problem=await NativeMedia.problem(url) {
                     guard generation == current,!cancel.isCancelled else { return }
@@ -246,8 +289,31 @@ import UniformTypeIdentifiers
                 guard generation == current,!cancel.isCancelled else { return }
                 preparing=false
                 let player=AVPlayer(url:url);player.volume=volume;player.isMuted=muted;self.player=player
-                endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:player.currentItem,queue:.main) { [weak self] _ in
-                    Task { @MainActor in self?.next() }
+                if let playerItem=player.currentItem {
+                    endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:playerItem,queue:.main) { [weak self, weak player] _ in
+                        Task { @MainActor in
+                            guard let self,let player,self.player === player,self.generation == current else { return }
+                            self.next()
+                        }
+                    }
+                    statusObserver=playerItem.observe(\.status,options:[.initial,.new]) { [weak self] item,_ in
+                        guard item.status == .failed else { return }
+                        Task { @MainActor in
+                            guard let self,self.player?.currentItem === item else { return }
+                            self.preparing=false
+                            self.failure=Self.playbackFailure(item.error)
+                            self.player?.pause()
+                        }
+                    }
+                    failureObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:playerItem,queue:.main) { [weak self] note in
+                        Task { @MainActor in
+                            guard let self,self.player?.currentItem === playerItem else { return }
+                            let error=note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                            self.preparing=false
+                            self.failure=Self.playbackFailure(error)
+                            self.player?.pause()
+                        }
+                    }
                 }
                 player.play()
                 if let length=try? await player.currentItem?.asset.load(.duration).seconds,length.isFinite,generation == current { duration=length }
@@ -264,28 +330,57 @@ import UniformTypeIdentifiers
     }
     func stop() {
         token.cancel()
+        generation=UUID()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver);self.endObserver=nil }
-        player?.pause();player?.replaceCurrentItem(with:nil);player=nil;playing=false;image=nil;preparing=false
+        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver);self.failureObserver=nil }
+        statusObserver?.invalidate();statusObserver=nil
+        player?.pause();player?.replaceCurrentItem(with:nil);player=nil
+        image=nil;preparing=false;failure=nil;title="";artist="";artwork=nil;duration=0
+        clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();zoom=ZoomTransform()
+        noteTask?.cancel();noteTask=nil;jumpNote=nil
     }
     private func readTags(_ url:URL,current:UUID) async {
         let asset=AVURLAsset(url:url)
         guard let metadata=try? await asset.load(.commonMetadata),generation == current else { return }
+        var newTitle:String?,newArtist:String?,newArtwork:NSImage?
         for entry in metadata {
+            guard generation == current else { return }
             switch entry.commonKey {
-            case .commonKeyTitle?: if let value=try? await entry.load(.stringValue),!value.isEmpty { title=value }
-            case .commonKeyArtist?: if let value=try? await entry.load(.stringValue) { artist=value }
-            case .commonKeyArtwork?: if let data=try? await entry.load(.dataValue) { artwork=NSImage(data:data) }
+            case .commonKeyTitle?: if let value=try? await entry.load(.stringValue),!value.isEmpty { newTitle=value }
+            case .commonKeyArtist?: if let value=try? await entry.load(.stringValue) { newArtist=value }
+            case .commonKeyArtwork?: if let data=try? await entry.load(.dataValue) { newArtwork=NSImage(data:data) }
             default: break
             }
         }
+        guard generation == current else { return }
+        if let newTitle { title=newTitle }
+        if let newArtist { artist=newArtist }
+        if let newArtwork { artwork=newArtwork }
     }
     /// A screen-sized picture: quick to show even for very large photos. A GIF keeps its frames so it moves.
-    nonisolated static func picture(_ url:URL)->NSImage? {
+    nonisolated static func picture(_ url:URL,maxPixel:Int)->NSImage? {
         if url.pathExtension.lowercased() == "gif" { return NSImage(contentsOf:url) }
         guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else { return NSImage(contentsOf:url) }
-        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:3200]
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxPixel]
         guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else { return NSImage(contentsOf:url) }
         return NSImage(cgImage:image,size:.zero)
+    }
+    /// Enough pixels for a full-screen picture on the current screen, within a safe memory limit.
+    static var pictureMaxPixel:Int {
+        let screen=NSScreen.main ?? NSScreen.screens.first
+        let scale=screen?.backingScaleFactor ?? 2
+        let width=screen?.frame.width ?? 1920
+        let height=screen?.frame.height ?? 1080
+        let needed=Int((max(width,height)*scale).rounded(.up))
+        return min(6144,max(3200,needed))
+    }
+    private static func pictureCost(_ image:NSImage)->Int {
+        guard let rep=image.representations.first else { return 0 }
+        return rep.pixelsWide*rep.pixelsHigh*4
+    }
+    private static func playbackFailure(_ error:Error?)->String {
+        if let error, !error.localizedDescription.isEmpty { return "This file could not be played. \(error.localizedDescription)" }
+        return "This file could not be played."
     }
 }
 
@@ -300,6 +395,7 @@ struct MediaPlayerView:View {
     /// The list is always closed when the player opens. Its width stays as it was left.
     @State private var listWidth=CGFloat(min(560,max(220,UserDefaults.standard.object(forKey:"playerListWidth") as? Double ?? 300)))
     @State private var widthAtStart:CGFloat=0
+    @State private var windowWidth:CGFloat=0
     @State private var resizing=false
     @State private var dropTarget=false
     @State private var volumeShown=false
@@ -339,6 +435,11 @@ struct MediaPlayerView:View {
             }
         }
         .background(Color.black.ignoresSafeArea())
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { windowWidth=proxy.size.width;clampListWidth() }
+                .onChange(of:proxy.size.width) { width in windowWidth=width;clampListWidth() }
+        })
         .environment(\.colorScheme,.dark)
         .animation(.easeOut(duration:0.18),value:model.listShown)
         .background(PlayerKeys(onKey:{ handle($0) },onZoomEvent:{ event,anchor in zoomEvent(event,anchor:anchor) },onScroll:{ step in
@@ -348,6 +449,10 @@ struct MediaPlayerView:View {
         // Minimize keeps the player going; only closing the window stops it (see PlayerWindows).
         .onAppear { if !started { started=true;model.load() };updateBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { model.listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
         .onChange(of:volumeShown) { _ in updateBar() }
+        // A closed list must not leave the pointer marked inside it, or the scroll wheel stops changing items.
+        .onChange(of:model.listShown) { shown in
+            if shown { clampListWidth() } else { pointerInList=false;dropTarget=false }
+        }
         // ⌘F: the list opens first, then the search field takes the cursor.
         .onChange(of:model.searchRequest) { _ in
             model.listShown=true
@@ -360,12 +465,12 @@ struct MediaPlayerView:View {
             if let image=model.image { AnimatedImageView(image:image,zoom:model.zoom) } else { Color.clear }
         case .video?:
             if let player=model.player {
-                VideoLayerView(player:player,onTime:{ model.time=$0 },onPlayback:{ model.playing=$0 },zoom:model.zoom).id(ObjectIdentifier(player))
+                VideoLayerView(player:player,onTime:{ if model.player === player { model.clock.time=$0 } },onPlayback:{ if model.player === player { model.clock.playing=$0 } },zoom:model.zoom).id(ObjectIdentifier(player))
             } else { Color.clear }
         case .audio?:
             ZStack {
-                AudioVisual(model:model)
-                if let player=model.player { VideoLayerView(player:player,onTime:{ model.time=$0 },onPlayback:{ model.playing=$0 }).frame(width:1,height:1).opacity(0).id(ObjectIdentifier(player)) }
+                AudioVisual(model:model,clock:model.clock)
+                if let player=model.player { VideoLayerView(player:player,onTime:{ if model.player === player { model.clock.time=$0 } },onPlayback:{ if model.player === player { model.clock.playing=$0 } }).frame(width:1,height:1).opacity(0).id(ObjectIdentifier(player)) }
             }
         case nil:
             Text("No photos, videos or music here.").foregroundStyle(.white.opacity(0.7))
@@ -379,12 +484,11 @@ struct MediaPlayerView:View {
         // and shuffle needs at least three items to change the order.
         let count=model.navigator.place.count,canStep=count>1,canShuffle=count>2
         return VStack(spacing:4) {
-            HStack(spacing:10) {
-                Text(verbatim:clock(model.time)).frame(minWidth:40,alignment:.trailing)
-                Slider(value:Binding(get:{ min(model.time,model.duration) },set:{ model.seek($0) }),in:0...max(0.1,model.duration)).controlSize(.regular)
-                Text(verbatim:clock(model.duration)).frame(minWidth:40,alignment:.leading)
-            }.font(.system(size:12,weight:.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.8)).frame(height:22).padding(.horizontal,6)
-                .opacity(timed ? 1:0).allowsHitTesting(timed).accessibilityHidden(!timed)
+            if timed {
+                PlaybackTimeRow(clock:model.clock,duration:model.duration,seek:{ model.seek($0) })
+            } else {
+                Color.clear.frame(height:22)
+            }
             HStack(spacing:0) {
                 HStack(spacing:6) {
                     toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
@@ -393,8 +497,7 @@ struct MediaPlayerView:View {
                 HStack(spacing:10) {
                     Button { model.previous() } label:{ Image(systemName:"backward.fill").font(.system(size:18)).frame(width:42,height:34) }
                         .help("Previous (← or scroll up)").disabled(!canStep)
-                    Button { model.togglePlay() } label:{ Image(systemName:model.playing ? "pause.fill":"play.fill").font(.system(size:24)).frame(width:48,height:38) }
-                        .help("Play or pause (Space)").disabled(model.item == nil || model.item?.kind == .photo)
+                    PlayPauseButton(clock:model.clock,enabled:model.item != nil && model.item?.kind != .photo) { model.togglePlay() }
                     Button { model.next() } label:{ Image(systemName:"forward.fill").font(.system(size:18)).frame(width:42,height:34) }
                         .help("Next (→ or scroll down)").disabled(!canStep)
                 }
@@ -470,11 +573,21 @@ struct MediaPlayerView:View {
                 .onChanged { drag in
                     if !resizing { resizing=true;widthAtStart=listWidth }
                     listWidth=min(Self.widest,max(Self.narrowest,widthAtStart+drag.translation.width))
+                    clampListWidth()
                 }
                 .onEnded { _ in resizing=false;UserDefaults.standard.set(Double(listWidth),forKey:"playerListWidth") })
             .help("Drag to resize the list")
     }
     static let narrowest:CGFloat=220,widest:CGFloat=560
+    /// The stage keeps enough room for the control bar and the song picture.
+    static let minimumStageWidth:CGFloat=420
+    /// Keeps the list from taking so much width that the player has no room left.
+    func clampListWidth() {
+        guard windowWidth>0 else { return }
+        let limit=min(Self.widest,max(Self.narrowest,windowWidth-Self.minimumStageWidth))
+        let next=min(limit,max(Self.narrowest,listWidth))
+        if next != listWidth { listWidth=next }
+    }
     /// Adds photos, videos, music or folders to the end of the list.
     func chooseFiles() {
         let panel=NSOpenPanel();panel.canChooseFiles=true;panel.canChooseDirectories=true;panel.allowsMultipleSelection=true
@@ -518,7 +631,6 @@ struct MediaPlayerView:View {
         Button(action:action) { Image(systemName:symbol).font(.system(size:16,weight:.semibold)).frame(width:36,height:32) }
             .buttonStyle(PlayerButtonStyle(on:on)).help(help).accessibilityLabel(help).accessibilityAddTraits(on ? .isSelected:[])
     }
-    func clock(_ seconds:Double)->String { let s=Int(max(0,seconds));return s >= 3600 ? String(format:"%d:%02d:%02d",s/3600,s%3600/60,s%60):String(format:"%d:%02d",s/60,s%60) }
     /// The height of the bottom strip that shows the bar: the bar itself and some room above it.
     static let barZone:CGFloat=120
     /// Shows the bar at once when the pointer is near it, on it, or the volume is open. Otherwise it fades
@@ -575,6 +687,36 @@ struct MediaPlayerView:View {
             else { return false }
         }
         return true
+    }
+}
+
+/// The time row observes only the clock, so a playback tick does not rebuild the window or the playlist.
+struct PlaybackTimeRow:View {
+    @ObservedObject var clock:PlaybackClock
+    let duration:Double
+    let seek:(Double)->Void
+    var body:some View {
+        HStack(spacing:10) {
+            Text(verbatim:clockText(clock.time)).frame(minWidth:40,alignment:.trailing)
+            Slider(value:Binding(get:{ min(clock.time,duration) },set:seek),in:0...max(0.1,duration)).controlSize(.regular)
+            Text(verbatim:clockText(duration)).frame(minWidth:40,alignment:.leading)
+        }.font(.system(size:12,weight:.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.8)).frame(height:22).padding(.horizontal,6)
+    }
+    func clockText(_ seconds:Double)->String {
+        let s=Int(max(0,seconds))
+        return s >= 3600 ? String(format:"%d:%02d:%02d",s/3600,s%3600/60,s%60):String(format:"%d:%02d",s/60,s%60)
+    }
+}
+
+/// The play button observes only the clock, so its icon can change without rebuilding the window.
+struct PlayPauseButton:View {
+    @ObservedObject var clock:PlaybackClock
+    let enabled:Bool
+    let action:()->Void
+    var body:some View {
+        Button(action:action) {
+            Image(systemName:clock.playing ? "pause.fill":"play.fill").font(.system(size:24)).frame(width:48,height:38)
+        }.help("Play or pause (Space)").disabled(!enabled)
     }
 }
 
@@ -707,7 +849,15 @@ struct PlayerKeys:NSViewRepresentable {
                 case 53: key = .close
                 default: key=nil
                 }
-                guard let key,self.onKey?(key) == true else { return event }
+                guard let key else { return event }
+                // A held key must not toggle play or full screen again, or load every item in a second.
+                if event.isARepeat {
+                    switch key {
+                    case .next,.previous,.play,.fullScreen,.close: return nil
+                    default: break
+                    }
+                }
+                guard self.onKey?(key) == true else { return event }
                 return nil
             }) { monitors.append(keys) }
             if let pinch=NSEvent.addLocalMonitorForEvents(matching:.magnify,handler:{ [weak self] event in
