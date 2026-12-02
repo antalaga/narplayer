@@ -46,20 +46,39 @@ private struct PictureBox:@unchecked Sendable {
     /// Goes up by one to open the list and put the cursor in its search field (⌘F).
     @Published var searchRequest=0
     /// What the playlist shows for each file: title, artist, album, length, size. Read in the background.
-    @Published private(set) var info:[URL:ItemInfo]=[:] { didSet { refreshListed() } }
+    @Published private(set) var info:[URL:ItemInfo]=[:] {
+        didSet {
+            updateSearchText(oldValue:oldValue)
+            if !search.trimmingCharacters(in:.whitespaces).isEmpty { refreshListed() }
+        }
+    }
     /// The rows of the playlist: the filtered items that match the search. Kept until something changes,
     /// so a time update does not filter the whole list again.
     @Published private(set) var listed:[Int]=[]
     /// Time and play state. Views that show them observe this small object, not the whole model.
     let clock=PlaybackClock()
+    /// Folded path and tags for each file, so typing a search does not fold the whole list again.
+    private var searchText:[URL:String]=[:]
     /// The last few photos, already decoded, so going back is quick.
     private let pictureCache:NSCache<NSURL,NSImage>={
         let cache=NSCache<NSURL,NSImage>()
         cache.countLimit=4
-        cache.totalCostLimit=256*1024*1024
+        cache.totalCostLimit=128*1024*1024
         return cache
     }()
+    /// Full-resolution photos, used only after a zoom. They are large, so only a couple stay.
+    private let fullPictureCache:NSCache<NSURL,NSImage>={
+        let cache=NSCache<NSURL,NSImage>()
+        cache.countLimit=2
+        cache.totalCostLimit=192*1024*1024
+        return cache
+    }()
+    private var fullPictureTask:Task<Void,Never>?
+    private var fullPictureURL:URL?
     private var infoTask:Task<Void,Never>?
+    private var infoGeneration=UUID()
+    /// Rows that just appeared on screen. Their details are read before the rest of the list.
+    private var infoPriority:[URL]=[]
     private var closed=false
     static let visuals=11
     private var token=CancellationToken()
@@ -110,11 +129,31 @@ private struct PictureBox:@unchecked Sendable {
         } else {
             let words=PlaySearch.words(query)
             next=navigator.visible.filter { index in
-                let url=navigator.items[index].url,tags=info[url]
-                return PlaySearch.matches(words,PlaySearch.pathFields(url)+[tags?.title,tags?.artist,tags?.album].compactMap { $0 })
+                PlaySearch.matches(words,folded:foldedSearchText(for:navigator.items[index].url))
             }
         }
         if next != listed { listed=next }
+    }
+    private func foldedSearchText(for url:URL)->String {
+        if let text=searchText[url] { return text }
+        let text=Self.foldedSearchText(url,info[url])
+        searchText[url]=text
+        return text
+    }
+    private static func foldedSearchText(_ url:URL,_ tags:ItemInfo?)->String {
+        PlaySearch.fold((PlaySearch.pathFields(url)+[tags?.title,tags?.artist,tags?.album].compactMap { $0 }).joined(separator:" "))
+    }
+    private func updateSearchText(oldValue:[URL:ItemInfo]) {
+        for (url,tags) in info {
+            let old=oldValue[url]
+            if old == nil || old?.title != tags.title || old?.artist != tags.artist || old?.album != tags.album {
+                searchText[url]=Self.foldedSearchText(url,tags)
+            }
+        }
+        if info.count < oldValue.count {
+            let live=Set(info.keys)
+            searchText=searchText.filter { live.contains($0.key) }
+        }
     }
     /// The name a row shows: the song or video title from its tags, else the file name.
     func title(_ index:Int)->String {
@@ -181,24 +220,67 @@ private struct PictureBox:@unchecked Sendable {
         guard item?.kind != .photo else { return }
         muted.toggle();showNote(muted ? "Sound off":"Sound on")
     }
-    func stopIndexing() { infoTask?.cancel();infoTask=nil }
+    func stopIndexing() {
+        infoGeneration=UUID()
+        infoTask?.cancel();infoTask=nil
+        infoPriority.removeAll()
+    }
     /// The window is going away. Stop the player and refuse any scan that is still running.
     func close() { closed=true;stop();stopIndexing() }
-    /// Reads the details of every file not read yet, a few at a time.
+    /// A row just appeared. Read its details before the rest of the list.
+    func requestInfo(for index:Int) {
+        guard navigator.items.indices.contains(index) else { return }
+        let url=navigator.items[index].url
+        guard info[url] == nil,!infoPriority.contains(url) else { return }
+        infoPriority.append(url)
+        readInfo()
+    }
+    /// Reads the details of the rows on screen first, then the rest of the list, a batch at a time.
+    /// Work pauses when the playlist is closed; opening it again continues where it stopped.
     func readInfo() {
-        guard infoTask == nil else { return }
+        guard infoTask == nil,listShown else { return }
+        let current=UUID();infoGeneration=current
         infoTask=Task { [weak self] in
-            while let self,!Task.isCancelled {
-                let missing=self.navigator.items.filter { self.info[$0.url] == nil }.prefix(30)
-                if missing.isEmpty { break }
+            guard let self else { return }
+            defer { if self.infoGeneration == current { self.infoTask=nil } }
+            var batch=self.pendingInfo(limit:20)
+            while !batch.isEmpty {
+                if Task.isCancelled || !self.listShown || self.infoGeneration != current { return }
                 var found:[URL:ItemInfo]=[:]
-                for entry in missing { found[entry.url]=await ItemInfo.read(entry) }
+                for entry in batch {
+                    if Task.isCancelled || !self.listShown || self.infoGeneration != current { return }
+                    found[entry.url]=await ItemInfo.read(entry)
+                }
                 if Task.isCancelled { return }
                 self.info.merge(found) { $1 }
+                if !self.listShown || self.infoGeneration != current { return }
+                batch=self.pendingInfo(limit:100)
             }
-            self?.infoTask=nil
         }
     }
+    private func pendingInfo(limit:Int)->[PlayItem] {
+        var result:[PlayItem]=[],seen=Set<URL>()
+        func add(_ item:PlayItem) {
+            guard info[item.url] == nil,seen.insert(item.url).inserted else { return }
+            result.append(item)
+        }
+        while !infoPriority.isEmpty,result.count<limit {
+            let url=infoPriority.removeFirst()
+            if let item=navigator.items.first(where:{ $0.url == url }) { add(item) }
+        }
+        if let current=navigator.current,navigator.items.indices.contains(current) { add(navigator.items[current]) }
+        for index in listed {
+            guard result.count<limit else { return result }
+            if navigator.items.indices.contains(index) { add(navigator.items[index]) }
+        }
+        for item in navigator.items {
+            guard result.count<limit else { break }
+            add(item)
+        }
+        return result
+    }
+    /// Stores details read for one file, such as for Get Info while the list is closed.
+    func storeInfo(_ info:ItemInfo,for url:URL) { self.info[url]=info }
 
     func togglePlay() {
         guard let player,item?.kind != .photo else { return }
@@ -234,6 +316,7 @@ private struct PictureBox:@unchecked Sendable {
         var next=ZoomTransform(scale:new,offset:CGSize(width:a.x-(a.x-zoom.offset.width)*ratio,height:a.y-(a.y-zoom.offset.height)*ratio),animated:animated)
         next.clamp(to:stageFrame.size)
         zoom=next
+        if item?.kind == .photo { upgradePhotoIfNeeded() }
         showNote("\(Int((new*100).rounded())) %")
     }
     func zoomStep(_ steps:Int) { zoom(by:pow(1.25,CGFloat(steps)),animated:true) }
@@ -268,57 +351,60 @@ private struct PictureBox:@unchecked Sendable {
                 return
             }
             preparing=true
-            let maxPixel=Self.pictureMaxPixel
+            let maxPixel=Self.pictureBasePixel(stage:stageFrame)
             Task {
                 let box=await Task.detached(priority:.userInitiated) { PictureBox(image:Self.picture(url,maxPixel:maxPixel)) }.value
                 guard generation == current,!cancel.isCancelled else { return }
                 preparing=false
-                image=box.image
-                if let picture=box.image { pictureCache.setObject(picture,forKey:url as NSURL,cost:Self.pictureCost(picture)) }
-                else { failure="This photo could not be opened." }
+                if let picture=box.image {
+                    pictureCache.setObject(picture,forKey:url as NSURL,cost:Self.pictureCost(picture))
+                    if image == nil { image=picture }
+                } else if image == nil {
+                    failure="This photo could not be opened."
+                }
             }
         case .video,.audio:
             preparing=true
             let url=item.url
             Task { [self] in
-                // Narplayer plays what macOS plays. Other files show why they cannot play.
-                if let problem=await NativeMedia.problem(url) {
+                // One asset for the playability check, the player, the duration and the tags.
+                let asset=AVURLAsset(url:url)
+                if let problem=await NativeMedia.problem(asset) {
                     guard generation == current,!cancel.isCancelled else { return }
                     preparing=false;failure=problem;return
                 }
                 guard generation == current,!cancel.isCancelled else { return }
                 preparing=false
-                let player=AVPlayer(url:url);player.volume=volume;player.isMuted=muted;self.player=player
-                if let playerItem=player.currentItem {
-                    endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:playerItem,queue:.main) { [weak self, weak player] _ in
-                        Task { @MainActor in
-                            guard let self,let player,self.player === player,self.generation == current else { return }
-                            self.next()
-                        }
+                let playerItem=AVPlayerItem(asset:asset)
+                let player=AVPlayer(playerItem:playerItem);player.volume=volume;player.isMuted=muted;self.player=player
+                endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:playerItem,queue:.main) { [weak self, weak player] _ in
+                    Task { @MainActor in
+                        guard let self,let player,self.player === player,self.generation == current else { return }
+                        self.next()
                     }
-                    statusObserver=playerItem.observe(\.status,options:[.initial,.new]) { [weak self] item,_ in
-                        guard item.status == .failed else { return }
-                        Task { @MainActor in
-                            guard let self,self.player?.currentItem === item else { return }
-                            self.preparing=false
-                            self.failure=Self.playbackFailure(item.error)
-                            self.player?.pause()
-                        }
+                }
+                statusObserver=playerItem.observe(\.status,options:[.initial,.new]) { [weak self] item,_ in
+                    guard item.status == .failed else { return }
+                    Task { @MainActor in
+                        guard let self,self.player?.currentItem === item else { return }
+                        self.preparing=false
+                        self.failure=Self.playbackFailure(item.error)
+                        self.player?.pause()
                     }
-                    failureObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:playerItem,queue:.main) { [weak self] note in
-                        Task { @MainActor in
-                            guard let self,self.player?.currentItem === playerItem else { return }
-                            let error=note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-                            self.preparing=false
-                            self.failure=Self.playbackFailure(error)
-                            self.player?.pause()
-                        }
+                }
+                failureObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:playerItem,queue:.main) { [weak self] note in
+                    Task { @MainActor in
+                        guard let self,self.player?.currentItem === playerItem else { return }
+                        let error=note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                        self.preparing=false
+                        self.failure=Self.playbackFailure(error)
+                        self.player?.pause()
                     }
                 }
                 player.play()
-                if let length=try? await player.currentItem?.asset.load(.duration).seconds,length.isFinite,generation == current { duration=length }
+                if let length=try? await asset.load(.duration).seconds,length.isFinite,generation == current { duration=length }
                 if item.kind == .audio {
-                    await readTags(url,current:current)
+                    await readTags(asset,duration:duration,current:current)
                     let found=(try? await Task.detached(priority:.utility) { () -> ([Float],Rhythm) in
                         let wave=try await NativeMedia.waveform(url,bins:4000,isCancelled:{ cancel.isCancelled })
                         return (wave.peaks,Rhythm(energy:wave.energy))
@@ -331,6 +417,7 @@ private struct PictureBox:@unchecked Sendable {
     func stop() {
         token.cancel()
         generation=UUID()
+        fullPictureTask?.cancel();fullPictureTask=nil;fullPictureURL=nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver);self.endObserver=nil }
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver);self.failureObserver=nil }
         statusObserver?.invalidate();statusObserver=nil
@@ -339,15 +426,16 @@ private struct PictureBox:@unchecked Sendable {
         clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();zoom=ZoomTransform()
         noteTask?.cancel();noteTask=nil;jumpNote=nil
     }
-    private func readTags(_ url:URL,current:UUID) async {
-        let asset=AVURLAsset(url:url)
+    private func readTags(_ asset:AVURLAsset,duration:Double,current:UUID) async {
+        let url=asset.url
         guard let metadata=try? await asset.load(.commonMetadata),generation == current else { return }
-        var newTitle:String?,newArtist:String?,newArtwork:NSImage?
+        var newTitle:String?,newArtist:String?,newAlbum:String?,newArtwork:NSImage?
         for entry in metadata {
             guard generation == current else { return }
             switch entry.commonKey {
             case .commonKeyTitle?: if let value=try? await entry.load(.stringValue),!value.isEmpty { newTitle=value }
             case .commonKeyArtist?: if let value=try? await entry.load(.stringValue) { newArtist=value }
+            case .commonKeyAlbumName?: if let value=try? await entry.load(.stringValue) { newAlbum=value }
             case .commonKeyArtwork?: if let data=try? await entry.load(.dataValue) { newArtwork=NSImage(data:data) }
             default: break
             }
@@ -356,23 +444,60 @@ private struct PictureBox:@unchecked Sendable {
         if let newTitle { title=newTitle }
         if let newArtist { artist=newArtist }
         if let newArtwork { artwork=newArtwork }
+        // The current song is already read here; the playlist can use the same details.
+        var entry=info[url] ?? ItemInfo()
+        if let newTitle { entry.title=newTitle }
+        if let newArtist { entry.artist=newArtist }
+        if let newAlbum { entry.album=newAlbum }
+        if entry.duration == nil,duration>0 { entry.duration=duration }
+        if entry.bytes == nil { entry.bytes=(try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize).map(Int64.init) }
+        info[url]=entry
     }
-    /// A screen-sized picture: quick to show even for very large photos. A GIF keeps its frames so it moves.
-    nonisolated static func picture(_ url:URL,maxPixel:Int)->NSImage? {
+    /// When a photo is zoomed past the base size, load the full-resolution copy once.
+    private func upgradePhotoIfNeeded() {
+        guard item?.kind == .photo,zoom.scale>1.4,let url=item?.url else { return }
+        if let full=fullPictureCache.object(forKey:url as NSURL) {
+            if image !== full { image=full;failure=nil }
+            return
+        }
+        guard fullPictureURL != url else { return }
+        fullPictureTask?.cancel()
+        fullPictureURL=url
+        let current=generation
+        fullPictureTask=Task { [weak self] in
+            let box=await Task.detached(priority:.userInitiated) { PictureBox(image:Self.pictureFull(url)) }.value
+            guard let self,self.generation == current,self.item?.url == url else { return }
+            self.fullPictureTask=nil
+            self.fullPictureURL=nil
+            if let full=box.image {
+                self.fullPictureCache.setObject(full,forKey:url as NSURL,cost:Self.pictureCost(full))
+                self.image=full
+                self.failure=nil
+            }
+        }
+    }
+    /// A window-sized picture: quick to show even for very large photos. A GIF keeps its frames so it moves.
+    nonisolated static func picture(_ url:URL,maxPixel:Int)->NSImage? { decode(url,maxPixel:maxPixel) }
+    /// The full picture, loaded only after a zoom.
+    nonisolated static func pictureFull(_ url:URL)->NSImage? { decode(url,maxPixel:16384) }
+    private nonisolated static func decode(_ url:URL,maxPixel:Int)->NSImage? {
         if url.pathExtension.lowercased() == "gif" { return NSImage(contentsOf:url) }
         guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else { return NSImage(contentsOf:url) }
         let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxPixel]
         guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else { return NSImage(contentsOf:url) }
         return NSImage(cgImage:image,size:.zero)
     }
-    /// Enough pixels for a full-screen picture on the current screen, within a safe memory limit.
-    static var pictureMaxPixel:Int {
+    /// Enough pixels for the window at its current size, before zooming.
+    static func pictureBasePixel(stage:CGRect)->Int {
         let screen=NSScreen.main ?? NSScreen.screens.first
         let scale=screen?.backingScaleFactor ?? 2
-        let width=screen?.frame.width ?? 1920
-        let height=screen?.frame.height ?? 1080
-        let needed=Int((max(width,height)*scale).rounded(.up))
-        return min(6144,max(3200,needed))
+        let window=NSApp.keyWindow?.contentView?.bounds
+        let stageLongest=max(stage.width,stage.height)
+        let windowLongest=max(window?.width ?? 0,window?.height ?? 0)
+        let screenLongest=max(screen?.frame.width ?? 1920,screen?.frame.height ?? 1080)
+        let longest=stageLongest>0 ? stageLongest:(windowLongest>0 ? windowLongest:screenLongest)
+        let needed=Int((longest*scale).rounded(.up))
+        return min(6144,max(1600,needed))
     }
     private static func pictureCost(_ image:NSImage)->Int {
         guard let rep=image.representations.first else { return 0 }
@@ -451,7 +576,7 @@ struct MediaPlayerView:View {
         .onChange(of:volumeShown) { _ in updateBar() }
         // A closed list must not leave the pointer marked inside it, or the scroll wheel stops changing items.
         .onChange(of:model.listShown) { shown in
-            if shown { clampListWidth() } else { pointerInList=false;dropTarget=false }
+            if shown { clampListWidth() } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
         }
         // ⌘F: the list opens first, then the search field takes the cursor.
         .onChange(of:model.searchRequest) { _ in
@@ -725,14 +850,30 @@ struct PlaylistThumbnail:View {
     let url:URL
     let kind:PlayItem.Kind
     @State private var thumbnail:NSImage?
+    /// QuickLook thumbnails are small; keep the recent ones so scrolling back does not rebuild them.
+    private static let cache:NSCache<NSURL,NSImage>={
+        let cache=NSCache<NSURL,NSImage>()
+        cache.countLimit=300
+        cache.totalCostLimit=64*1024*1024
+        return cache
+    }()
     var body:some View {
         ZStack {
             Color.white.opacity(0.08)
             if let thumbnail { Image(nsImage:thumbnail).resizable().scaledToFill().allowsHitTesting(false) }
             else { Image(systemName:kind == .photo ? "photo":kind == .video ? "film":"music.note").font(.system(size:12)).foregroundStyle(.white.opacity(0.6)) }
         }.clipped().task(id:url) {
+            if let cached=Self.cache.object(forKey:url as NSURL) {
+                if !Task.isCancelled { thumbnail=cached }
+                return
+            }
             let request=QLThumbnailGenerator.Request(fileAt:url,size:CGSize(width:88,height:64),scale:2,representationTypes:.thumbnail)
-            if let result=try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request) { thumbnail=result.nsImage }
+            guard let result=try? await QLThumbnailGenerator.shared.generateBestRepresentation(for:request),!Task.isCancelled else { return }
+            let image=result.nsImage
+            let rep=image.representations.first
+            let cost=(rep?.pixelsWide ?? 0)*(rep?.pixelsHigh ?? 0)*4
+            Self.cache.setObject(image,forKey:url as NSURL,cost:cost)
+            thumbnail=image
         }
     }
 }
@@ -940,6 +1081,7 @@ struct PlaylistRow:View {
     let index:Int
     var onAdd:()->Void={}
     @State private var hovering=false
+    @State private var helpText=""
     var body:some View {
         // A removed item can be drawn once more before the list updates.
         if model.navigator.items.indices.contains(index) { row(model.navigator.items[index]) }
@@ -961,8 +1103,12 @@ struct PlaylistRow:View {
                 .background(current ? Color.white.opacity(0.12):hovering ? Color.white.opacity(0.05):Color.clear,in:RoundedRectangle(cornerRadius:8))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
-            .help(model.details(index))
-            .onHover { hovering=$0 }
+            .help(helpText)
+            .onAppear { model.requestInfo(for:index) }
+            .onHover { inside in
+                hovering=inside
+                if inside { helpText=model.details(index) }
+            }
             .contextMenu {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
                 Button("Remove from the List") { model.remove([index]) }

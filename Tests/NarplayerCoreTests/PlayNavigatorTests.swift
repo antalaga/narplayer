@@ -66,6 +66,7 @@ final class PlayNavigatorTests:XCTestCase {
         XCTAssertFalse(PlaySearch.matches("paniagua flamenco",["Eduardo Paniagua - Ziryáb"]))
         XCTAssertTrue(PlaySearch.matches("  ",["anything"]))
         XCTAssertEqual(PlaySearch.pathFields(URL(fileURLWithPath:"/Music/Andalusi/Ibn Baya/03 Song.mp3")),["03 Song.mp3","Andalusi","Ibn Baya"])
+        XCTAssertTrue(PlaySearch.matches(PlaySearch.words("istanbul"),folded:PlaySearch.fold("İstanbul – uzun dosya adı")))
     }
     func testAppendKeepsTheCurrentItemAndSkipsDuplicates() {
         var navigator=PlayNavigator(items:Array(items.prefix(3)))

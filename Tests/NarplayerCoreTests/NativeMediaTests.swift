@@ -39,4 +39,11 @@ final class NativeMediaTests:XCTestCase {
         let problem=await NativeMedia.problem(url)
         XCTAssertEqual(problem,"macOS cannot play this MKV file. Convert it to MP4 or M4A to play it here.")
     }
+    func testDamagedFileSaysItIsDamaged() async throws {
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent("narplayer-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at:url) }
+        try Data(repeating:7,count:2000).write(to:url)
+        let problem=await NativeMedia.problem(url)
+        XCTAssertEqual(problem,"This file appears to be damaged.")
+    }
 }

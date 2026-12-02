@@ -36,10 +36,19 @@ final class PlayerWindow:NSWindow {
     @objc func moveToTrash(_ sender:Any?) { if let current { model.moveToTrash(current) } }
     @objc func showInfo(_ sender:Any?) {
         guard let current else { return }
-        let lines=model.details(current).components(separatedBy:"\n")
-        let alert=NSAlert();alert.messageText=lines.first ?? "";alert.informativeText=lines.dropFirst().joined(separator:"\n")
-        alert.icon=NSWorkspace.shared.icon(forFile:model.navigator.items[current].url.path)
-        alert.beginSheetModal(for:self)
+        let entry=model.navigator.items[current]
+        Task { [weak self] in
+            guard let self else { return }
+            if self.model.info[entry.url] == nil {
+                let found=await ItemInfo.read(entry)
+                self.model.storeInfo(found,for:entry.url)
+            }
+            guard self.isVisible,let index=self.model.navigator.items.firstIndex(where:{ $0.url == entry.url }) else { return }
+            let lines=self.model.details(index).components(separatedBy:"\n")
+            let alert=NSAlert();alert.messageText=lines.first ?? "";alert.informativeText=lines.dropFirst().joined(separator:"\n")
+            alert.icon=NSWorkspace.shared.icon(forFile:entry.url.path)
+            alert.beginSheetModal(for:self) { _ in }
+        }
     }
     /// ⌘C copies the file, to paste in Finder, Mail or Messages.
     @objc func copy(_ sender:Any?) {

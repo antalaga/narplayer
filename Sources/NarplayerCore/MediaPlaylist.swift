@@ -45,8 +45,12 @@ public enum PlaySearch {
     }
     public static func matches(_ words:[Substring],_ fields:[String])->Bool {
         guard !words.isEmpty else { return true }
-        let haystack=fold(fields.joined(separator:" "))
-        return words.allSatisfy { haystack.contains($0) }
+        return matches(words,folded:fold(fields.joined(separator:" ")))
+    }
+    /// The same check when the fields are already folded and joined.
+    public static func matches(_ words:[Substring],folded:String)->Bool {
+        guard !words.isEmpty else { return true }
+        return words.allSatisfy { folded.contains($0) }
     }
     public static func matches(_ query:String,_ fields:[String])->Bool {
         matches(words(query),fields)

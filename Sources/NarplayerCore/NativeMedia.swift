@@ -5,9 +5,22 @@ import AVFoundation
 public enum NativeMedia {
     /// Nil when macOS can play the file. Otherwise a short reason for the screen.
     public static func problem(_ url:URL) async -> String? {
-        let asset=AVURLAsset(url:url)
+        await problem(AVURLAsset(url:url))
+    }
+    /// The same check for an asset the player is about to use, so the file is opened only once.
+    public static func problem(_ asset:AVURLAsset) async -> String? {
+        let url=asset.url
         do {
-            guard try await asset.load(.isPlayable) else { return unsupported(url) }
+            guard try await asset.load(.isPlayable) else {
+                // Playable is false for both an unsupported format and a damaged file. The tracks
+                // tell them apart: a damaged file cannot list its tracks.
+                do {
+                    _ = try await asset.load(.tracks)
+                    return unsupported(url)
+                } catch {
+                    return reason(error,url)
+                }
+            }
             let tracks=try await asset.load(.tracks)
             var hasMedia=false
             for track in tracks where track.mediaType == .video || track.mediaType == .audio {
@@ -16,8 +29,18 @@ public enum NativeMedia {
             }
             return hasMedia ? nil:"This file has no sound or picture to play."
         } catch {
-            return FileManager.default.isReadableFile(atPath:url.path) ? unsupported(url):"This file could not be opened."
+            return reason(error,url)
         }
+    }
+    private static func reason(_ error:Error,_ url:URL)->String {
+        if let error=error as? AVError {
+            switch error.code {
+            case .fileFailedToParse: return "This file appears to be damaged."
+            case .fileFormatNotRecognized: return unsupported(url)
+            default: break
+            }
+        }
+        return FileManager.default.isReadableFile(atPath:url.path) ? "This file could not be read. It may be damaged.":"This file could not be opened."
     }
     static func unsupported(_ url:URL)->String {
         let type=url.pathExtension.uppercased()

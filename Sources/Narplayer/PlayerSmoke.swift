@@ -60,8 +60,11 @@ import NarplayerCore
         log.append("add new file → \(model.navigator.items.count) items, still \(model.item?.url.lastPathComponent ?? "-") (was \(playing))")
         if let current=model.navigator.current { model.remove([current]) }
         log.append("remove current → "+(await state()))
+        model.listShown=true
+        model.readInfo()
         for _ in 0..<50 { if model.info.count >= model.navigator.items.count { break };await sleep(0.1) }
         log.append("details "+model.details(0).replacingOccurrences(of:"\n",with:" | "))
+        model.listShown=false
         try? FileManager.default.removeItem(at:folder)
         // Zoom: the layer of the photo (and the video) really scales, panning stays inside the edges, and 0 resets.
         func views(_ view:NSView)->[NSView] { [view]+view.subviews.flatMap(views) }
