@@ -100,6 +100,8 @@ final class RecentItems:NSDocumentController {
     /// Finder can send one selection in several parts. Parts that arrive close together open one window.
     private var pending:[URL]=[]
     private var pendingTask:Task<Void,Never>?
+    /// Lists being built. While one is built there is no window yet, but the app must not quit.
+    private var opening=0
 
     func applicationWillFinishLaunching(_ notification:Notification) {
         _=RecentItems() // The first document controller made becomes the shared one.
@@ -143,14 +145,19 @@ final class RecentItems:NSDocumentController {
         if !flag && windows.allSatisfy({ !$0.isMiniaturized }) { showOpenPanel() }
         return true
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
+    /// The Open panel is a window too. When it closes, the player window is not there yet
+    /// (the folder scan still runs), so the app must not quit at that moment.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { opening == 0 && pending.isEmpty }
 
     /// Plays photos, videos and music in a new window. A folder plays the media inside it.
     /// The folder scan runs off the main actor, so a large folder does not freeze the app.
     func open(_ urls:[URL],remember:Bool=true) {
+        guard !urls.isEmpty else { return }
+        opening+=1
         Task { [weak self] in
             guard let self else { return }
             let built=await Self.items(for:urls)
+            self.opening-=1
             self.present(items:built.items,start:built.start,urls:urls,remember:remember)
         }
     }
@@ -167,7 +174,7 @@ final class RecentItems:NSDocumentController {
         guard !items.isEmpty else {
             let alert=NSAlert();alert.messageText="There are no photos, videos or music to play here."
             alert.informativeText=urls.map(\.lastPathComponent).prefix(3).joined(separator:", ");alert.runModal()
-            if windows.isEmpty { NSApp.terminate(nil) }
+            if windows.isEmpty && opening == 0 { NSApp.terminate(nil) }
             return
         }
         if remember { for url in urls.prefix(10) { NSDocumentController.shared.noteNewRecentDocumentURL(url) } }
@@ -192,11 +199,11 @@ final class RecentItems:NSDocumentController {
 
     @objc func showOpenPanel() {
         let panel=NSOpenPanel();panel.canChooseFiles=true;panel.canChooseDirectories=true;panel.allowsMultipleSelection=true
-        panel.message="Choose photos, videos, music or folders to play."
+        panel.message="Choose files, a folder or several folders (⌘-click to choose more). A folder plays all its photos, videos and music, also in its subfolders."
         panel.prompt="Play"
         NSApp.activate(ignoringOtherApps:true)
         if panel.runModal() == .OK { open(panel.urls) }
-        else if windows.isEmpty { NSApp.terminate(nil) }
+        else if windows.isEmpty && opening == 0 { NSApp.terminate(nil) }
     }
     /// Adds files to the end of the front window's list.
     @objc func addToList() {
