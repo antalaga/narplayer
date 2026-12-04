@@ -14,5 +14,6 @@ Narplayer is a native macOS media player (photos, videos, music). Work on branch
 - Playback is native only (AVFoundation). Do not add ffmpeg or other converters unless the owner asks.
 - Tests are quick: `swift test`. For UI changes also run the self-test: `build/Narplayer.app/Contents/MacOS/Narplayer --player-smoke OUT FILE...`.
 - Build: `scripts/build-app.sh release` (universal). `NARPLAYER_ARCHS=arm64` makes a faster build for this Mac.
+- Release: `scripts/publish-release.sh [--dry-run]`. It needs the version raised and pushed, and notes in `build/release-notes-<version>.md`. Do not upload release files by hand: ozdel.eu/narplayer links to `releases/latest/download/Narplayer.dmg`, and the script makes sure each release has it.
 - Use short, simple sentences (Simplified Technical English).
 - Ask before installing anything, deleting files, or pushing to GitHub. Ask before each commit unless told to commit and push.

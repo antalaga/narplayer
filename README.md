@@ -93,6 +93,14 @@ The app is written to `build/Narplayer.app`. It is universal (Apple Silicon and 
 
 `Narplayer --player-smoke OUT FILE...` runs a self-test of the player with the given files and writes a report to `OUT`.
 
+To publish a release (maintainers):
+
+1. Raise `CFBundleShortVersionString` and `CFBundleVersion` in `Resources/Info.plist`, then commit and push.
+2. Write the release text in `build/release-notes-<version>.md`.
+3. Run `scripts/publish-release.sh --dry-run` to check everything, then `scripts/publish-release.sh` to publish.
+
+The script tests, builds and packages the app, and uploads the disk image, the zip, `Narplayer.dmg` and `SHA256SUMS.txt` to a new GitHub release. The website downloads `releases/latest/download/Narplayer.dmg`, so each release must carry `Narplayer.dmg`; the script makes sure of that.
+
 ## License
 
 Narplayer is free and open source under the **Apache License, Version 2.0**.
