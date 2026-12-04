@@ -12,6 +12,8 @@ Narplayer is a free, open-source player for the Mac. It plays a mix of photos, v
 
 Open one file and the other media in its folder come with it (not the folders above or inside it). Open a few files and only those play.
 
+<p align="center"><img src="docs/images/player.png" width="640" alt="Narplayer showing a photo, with the control bar and the playlist button"></p>
+
 Narplayer works on its own. It also works with [Nar](https://github.com/antalaga/nar): the **Open** action on Nar's wheel opens the selected files in Narplayer.
 
 ## What it does
