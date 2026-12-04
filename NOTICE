@@ -1,0 +1,5 @@
+Narplayer
+Copyright 2026 Narplayer contributors
+
+Narplayer uses only Apple frameworks (AppKit, AVFoundation, SwiftUI and others
+that are part of macOS). It includes no third-party code.

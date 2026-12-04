@@ -1,0 +1,24 @@
+name: Source checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: source-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: swift test
+      - name: Universal release build
+        run: scripts/build-app.sh release
+      - name: Both processors are present
+        run: lipo -info build/Narplayer.app/Contents/MacOS/Narplayer | grep -q arm64 && lipo -info build/Narplayer.app/Contents/MacOS/Narplayer | grep -q x86_64
