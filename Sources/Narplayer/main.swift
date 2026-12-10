@@ -68,6 +68,7 @@ final class PlayerWindow:NSWindow {
     @objc func volumeDown(_ sender:Any?) { model.changeVolume(by:-0.1) }
     @objc func toggleMute(_ sender:Any?) { model.toggleMute() }
     @objc func toggleShuffle(_ sender:Any?) { model.shuffle.toggle() }
+    @objc func chooseSongColours(_ sender:NSMenuItem) { if let mood=SongColours(rawValue:sender.tag) { model.chooseColours(mood) } }
     override func validateMenuItem(_ item:NSMenuItem)->Bool {
         let kind=current.map { model.navigator.items[$0].kind },count=model.navigator.items.count
         switch item.action {
@@ -80,6 +81,7 @@ final class PlayerWindow:NSWindow {
         case #selector(volumeUp(_:)),#selector(volumeDown(_:)): return kind != nil && kind != .photo && !typing
         case #selector(toggleMute(_:)): item.state=model.muted ? .on:.off;return kind != nil && kind != .photo && !typing
         case #selector(toggleShuffle(_:)): item.state=model.shuffle ? .on:.off;return count>2
+        case #selector(chooseSongColours(_:)): item.state=model.colours.rawValue == item.tag ? .on:.off;return true
         default: return super.validateMenuItem(item)
         }
     }
@@ -98,6 +100,7 @@ final class RecentItems:NSDocumentController {
     private var openedAtLaunch=false
     private var launched=false
     /// Finder can send one selection in several parts. Parts that arrive close together open one window.
+    /// The parts come within a few milliseconds, so a short wait is enough and the window opens quickly.
     private var pending:[URL]=[]
     private var pendingTask:Task<Void,Never>?
     /// Lists being built. While one is built there is no window yet, but the app must not quit.
@@ -127,7 +130,7 @@ final class RecentItems:NSDocumentController {
         pending+=urls
         pendingTask?.cancel()
         pendingTask=Task { [weak self] in
-            try? await Task.sleep(nanoseconds:400_000_000)
+            try? await Task.sleep(nanoseconds:150_000_000)
             guard !Task.isCancelled,let self else { return }
             self.openPending()
         }
@@ -220,13 +223,16 @@ final class RecentItems:NSDocumentController {
     @objc func showShortcuts() {
         let alert=NSAlert();alert.messageText="Narplayer keys"
         alert.informativeText="""
-        → or scroll down: next
-        ← or scroll up: previous
+        → or two-finger swipe left: next
+        ← or two-finger swipe right: previous
+        Scroll up or down (two fingers or the wheel): volume
+        Louder than 100 %: at 100 %, push up two more times (up to 200 %)
         Space: play or pause
         ↑ ↓: jump forward or back (press again to jump further)
         F or double-click: full screen
         + − 0: zoom in, out, whole picture (also pinch or ⌘-scroll)
-        Click a song: change the song view
+        Click a song, or its side arrows: change the song view
+        C: song colours (Soft, Night, Bright)
         Esc: leave full screen, close the volume or the list
 
         ⌘↑ ⌘↓: volume up or down, ⌥⌘↓: mute

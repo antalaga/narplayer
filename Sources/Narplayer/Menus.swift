@@ -71,6 +71,13 @@ import AppKit
         menu.addItem(item("Zoom Out",#selector(PlayerWindow.zoomOutPicture(_:)),"-"))
         menu.addItem(item("Actual Size",#selector(PlayerWindow.wholePicture(_:)),"0"))
         menu.addItem(.separator())
+        // The colour mood of the song views. C also moves to the next one.
+        let colours=NSMenuItem(title:"Song Colours",action:nil,keyEquivalent:""),list=NSMenu(title:"Song Colours")
+        for mood in SongColours.allCases {
+            let choice=item(mood.name,#selector(PlayerWindow.chooseSongColours(_:)));choice.tag=mood.rawValue;list.addItem(choice)
+        }
+        colours.submenu=list;menu.addItem(colours)
+        menu.addItem(.separator())
         menu.addItem(item("Enter Full Screen",#selector(NSWindow.toggleFullScreen(_:)),"f",[.command,.control]))
         return menu
     }

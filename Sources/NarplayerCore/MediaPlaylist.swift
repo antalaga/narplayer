@@ -97,14 +97,17 @@ public enum MediaPlaylist {
         let found=(try? FileManager.default.contentsOfDirectory(at:file.deletingLastPathComponent(),includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants,.skipsSubdirectoryDescendants])) ?? []
         let files=found.filter { (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        // Most often the listed path is the same as the opened one. Resolving links is slower, so it is the fallback.
+        let plain=file.standardizedFileURL.path
         let target=file.resolvingSymlinksInPath().path
-        guard let fileIndex=files.firstIndex(where:{ $0.resolvingSymlinksInPath().path == target }) else { return nil }
+        guard let fileIndex=files.firstIndex(where:{ $0.standardizedFileURL.path == plain }) ?? files.firstIndex(where:{ $0.resolvingSymlinksInPath().path == target }) else { return nil }
+        let opened=files[fileIndex].path
         // A very full folder: build only the part around the opened file.
         let window=max(limit*2,limit+2)
         let low=max(0,min(fileIndex-window/2,max(0,files.count-window)))
         let high=min(files.count,low+window)
         let items=media(Array(files[low..<high]))
-        guard let index=items.firstIndex(where:{ $0.url.resolvingSymlinksInPath().path == target }) else { return nil }
+        guard let index=items.firstIndex(where:{ $0.url.path == opened }) else { return nil }
         guard items.count>limit else { return (items,index) }
         let start=max(0,min(index-limit/2,items.count-limit))
         return (Array(items[start..<start+limit]),index-start)

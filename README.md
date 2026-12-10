@@ -35,7 +35,7 @@ Open one file and the other media in its folder come with it. Open a few files a
 If you know the arrow keys, you know Nar Player.
 
 1. Open one file.
-2. Press **→** for the next one, or scroll.
+2. Press **→** for the next one, or swipe left with two fingers.
 3. Press **F** to fill the screen.
 
 <details>
@@ -43,8 +43,10 @@ If you know the arrow keys, you know Nar Player.
 
 | Key | Action |
 | --- | --- |
-| → or scroll down | Next |
-| ← or scroll up | Previous |
+| → or two-finger swipe left | Next |
+| ← or two-finger swipe right | Previous |
+| Scroll up / down (two fingers or wheel) | Volume up / down |
+| At 100 %, push up two more times | Louder than 100 % (up to 200 %) |
 | Space | Play or pause |
 | ↑ ↓ | Jump forward or back (press again to jump further) |
 | F or double-click | Full screen |

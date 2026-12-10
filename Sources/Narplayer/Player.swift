@@ -12,8 +12,16 @@ private struct PictureBox:@unchecked Sendable {
     let image:NSImage?
 }
 
+/// A decoded photo and the size it was decoded for. A copy made for a smaller window is not used
+/// in a larger one, so a photo never shows with fewer pixels than the window needs.
+private final class CachedPicture {
+    let image:NSImage
+    let maxPixel:Int
+    init(image:NSImage,maxPixel:Int) { self.image=image;self.maxPixel=maxPixel }
+}
+
 /// Plays a mix of photos, videos and sound, one after another.
-/// → or scroll down: next. ← or scroll up: previous. Space: play or pause. ↑ ↓: jump forward or back.
+/// → or swipe left: next. ← or swipe right: previous. Scroll up or down: volume. Space: play or pause. ↑ ↓: jump forward or back.
 @MainActor final class PlayerModel:ObservableObject {
     @Published private(set) var navigator:PlayNavigator { didSet { refreshListed() } }
     @Published var image:NSImage?
@@ -28,16 +36,20 @@ private struct PictureBox:@unchecked Sendable {
     @Published var peaks:[Float]=[]
     /// The song's energy and beats, for the views that move with the rhythm.
     @Published var rhythm=Rhythm()
-    /// What the audio view shows: 0 the picture, 1–9 a moving style, 10 a black screen. A click on it moves on.
+    /// What the audio view shows: 0 the picture, then the calm moving views, and last a black screen
+    /// (see AudioVisual.names). A click on it, or the side arrows, move between them.
     @Published var visual:Int { didSet { UserDefaults.standard.set(visual,forKey:"playerVisual") } }
     /// A short note on screen after a jump, such as "+10 s".
     @Published var jumpNote:String?
+    /// The colour mood of the song views. It is remembered.
+    @Published var colours:SongColours { didSet { UserDefaults.standard.set(colours.rawValue,forKey:"playerColours") } }
     /// Zoom and pan of the photo or video. A new item starts unzoomed.
     @Published var zoom=ZoomTransform()
     /// The stage's size and its frame in the window (top-left origin), for zooming at the pointer.
     var stageFrame=CGRect.zero
-    /// Sound level from 0 to 1, and mute. Both are remembered.
-    @Published var volume:Float { didSet { player?.volume=volume;UserDefaults.standard.set(volume,forKey:"playerVolume") } }
+    /// Sound level from 0 to 2 (200 %), and mute. Past 100 % the sound is boosted (see VolumeBoost).
+    /// Both are remembered, but only up to 100 %, so a new window never starts very loud.
+    @Published var volume:Float { didSet { applyVolume();UserDefaults.standard.set(min(1,volume),forKey:"playerVolume") } }
     @Published var muted:Bool { didSet { player?.isMuted=muted;UserDefaults.standard.set(muted,forKey:"playerMuted") } }
     /// The playlist search: names, folders, and song and video tags, inside the chosen filter.
     @Published var search="" { didSet { refreshListed() } }
@@ -59,13 +71,15 @@ private struct PictureBox:@unchecked Sendable {
     let clock=PlaybackClock()
     /// Folded path and tags for each file, so typing a search does not fold the whole list again.
     private var searchText:[URL:String]=[:]
-    /// The last few photos, already decoded, so going back is quick.
-    private let pictureCache:NSCache<NSURL,NSImage>={
-        let cache=NSCache<NSURL,NSImage>()
-        cache.countLimit=4
-        cache.totalCostLimit=128*1024*1024
+    /// The last few photos and the ones next to the current photo, already decoded, so moving on is quick.
+    private let pictureCache:NSCache<NSURL,CachedPicture>={
+        let cache=NSCache<NSURL,CachedPicture>()
+        cache.countLimit=6
+        cache.totalCostLimit=160*1024*1024
         return cache
     }()
+    /// Photos being decoded now. A photo asked for again while it decodes waits for the same work.
+    private var decoding:[URL:(maxPixel:Int,task:Task<PictureBox,Never>)]=[:]
     /// Full-resolution photos, used only after a zoom. They are large, so only a couple stay.
     private let fullPictureCache:NSCache<NSURL,NSImage>={
         let cache=NSCache<NSURL,NSImage>()
@@ -80,7 +94,7 @@ private struct PictureBox:@unchecked Sendable {
     /// Rows that just appeared on screen. Their details are read before the rest of the list.
     private var infoPriority:[URL]=[]
     private var closed=false
-    static let visuals=11
+    static let visuals=AudioVisual.names.count
     private var token=CancellationToken()
     private var endObserver:NSObjectProtocol?
     private var failureObserver:NSObjectProtocol?
@@ -88,13 +102,20 @@ private struct PictureBox:@unchecked Sendable {
     private var generation=UUID()
     private var jumpCount=0,jumpDirection=0,lastJump=Date.distantPast
     private var noteTask:Task<Void,Never>?
+    private var volumeGate=VolumeGate()
+    /// The boost past 100 %, and the item that already has it.
+    private let boost=VolumeBoost()
+    private weak var boostedItem:AVPlayerItem?
+    /// Sample frames the boost has handled (for the self-test).
+    var boostedFrames:Int { boost.frames }
 
     /// `start` is the item to show first (also with shuffle on). `visual` picks the song view without saving it (for the screen audit).
     init(items:[PlayItem],start:Int?=nil,visual:Int?=nil) {
         let defaults=UserDefaults.standard
         navigator=PlayNavigator(items:items,filter:.all,shuffle:defaults.bool(forKey:"playerShuffle"),repeats:true)
         self.visual=(visual ?? defaults.integer(forKey:"playerVisual")) % Self.visuals
-        volume=defaults.object(forKey:"playerVolume") as? Float ?? 1
+        colours=SongColours(rawValue:defaults.integer(forKey:"playerColours")) ?? .soft
+        volume=min(1,max(0,defaults.object(forKey:"playerVolume") as? Float ?? 1))
         muted=defaults.bool(forKey:"playerMuted")
         if let start { navigator.jump(to:start) }
         refreshListed()
@@ -211,9 +232,10 @@ private struct PictureBox:@unchecked Sendable {
         showNote("Moved to the Trash")
     }
     /// Volume up or down by `step`, with a short note on screen. A change of volume ends mute.
+    /// It stops at 100 %; pushing up a couple more times goes louder, up to 200 % (see VolumeGate).
     func changeVolume(by step:Float) {
         guard item?.kind != .photo else { return }
-        volume=min(1,max(0,volume+step));if muted { muted=false }
+        volume=volumeGate.next(from:volume,step:step,time:ProcessInfo.processInfo.systemUptime);if muted { muted=false }
         showNote("Volume \(Int((volume*100).rounded())) %")
     }
     func toggleMute() {
@@ -300,7 +322,12 @@ private struct PictureBox:@unchecked Sendable {
         jumpNote="\(forward ? "+":"−")\(Int(amount)) s"
         noteTask?.cancel();noteTask=Task { try? await Task.sleep(nanoseconds:900_000_000);if !Task.isCancelled { jumpNote=nil } }
     }
-    func nextVisual() { visual=(visual+1) % Self.visuals }
+    /// The next or previous song view, with its name shown for a moment.
+    func nextVisual() { visual=(visual+1) % Self.visuals;showNote(AudioVisual.names[visual]) }
+    /// The next colour mood for the song views, with its name shown for a moment.
+    func nextColours() { chooseColours(SongColours(rawValue:(colours.rawValue+1) % SongColours.allCases.count) ?? .soft) }
+    func chooseColours(_ mood:SongColours) { colours=mood;showNote("Colours: \(mood.name)") }
+    func previousVisual() { visual=(visual+Self.visuals-1) % Self.visuals;showNote(AudioVisual.names[visual]) }
 
     // MARK: Zoom
 
@@ -337,6 +364,7 @@ private struct PictureBox:@unchecked Sendable {
 
     /// Shows the current item in the view that fits its kind.
     func load() {
+        let previousPhoto=image
         stop()
         let current=UUID();generation=current
         guard let item else { return }
@@ -346,62 +374,76 @@ private struct PictureBox:@unchecked Sendable {
         switch item.kind {
         case .photo:
             let url=item.url
-            if let cached=pictureCache.object(forKey:url as NSURL) {
+            let maxPixel=Self.pictureBasePixel(stage:stageFrame)
+            if let cached=cachedPicture(url,maxPixel:maxPixel) {
                 image=cached
+                prefetchNeighbours(maxPixel:maxPixel)
                 return
             }
+            // The last photo stays on screen until this one is ready, so there is no black flash between photos.
+            image=previousPhoto
             preparing=true
-            let maxPixel=Self.pictureBasePixel(stage:stageFrame)
+            let decode=decodePicture(url,maxPixel:maxPixel,priority:.userInitiated)
             Task {
-                let box=await Task.detached(priority:.userInitiated) { PictureBox(image:Self.picture(url,maxPixel:maxPixel)) }.value
+                let box=await decode.value
                 guard generation == current,!cancel.isCancelled else { return }
                 preparing=false
+                // A full-resolution copy loaded after a quick zoom is not replaced by the smaller one.
+                guard image == nil || image === previousPhoto else { return }
                 if let picture=box.image {
-                    pictureCache.setObject(picture,forKey:url as NSURL,cost:Self.pictureCost(picture))
-                    if image == nil { image=picture }
-                } else if image == nil {
+                    image=picture
+                    prefetchNeighbours(maxPixel:maxPixel)
+                } else {
+                    image=nil
                     failure="This photo could not be opened."
                 }
             }
         case .video,.audio:
             preparing=true
             let url=item.url
-            Task { [self] in
-                // One asset for the playability check, the player, the duration and the tags.
-                let asset=AVURLAsset(url:url)
-                if let problem=await NativeMedia.problem(asset) {
-                    guard generation == current,!cancel.isCancelled else { return }
-                    preparing=false;failure=problem;return
+            // One asset for the player, the playability check, the duration and the tags. The player starts
+            // at once and the check runs beside it, so a good file does not wait for the check to finish.
+            let asset=AVURLAsset(url:url)
+            let playerItem=AVPlayerItem(asset:asset)
+            let player=AVPlayer(playerItem:playerItem);player.volume=min(1,volume);player.isMuted=muted;self.player=player
+            applyVolume()
+            endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:playerItem,queue:.main) { [weak self, weak player] _ in
+                Task { @MainActor in
+                    guard let self,let player,self.player === player,self.generation == current else { return }
+                    self.next()
                 }
-                guard generation == current,!cancel.isCancelled else { return }
-                preparing=false
-                let playerItem=AVPlayerItem(asset:asset)
-                let player=AVPlayer(playerItem:playerItem);player.volume=volume;player.isMuted=muted;self.player=player
-                endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:playerItem,queue:.main) { [weak self, weak player] _ in
-                    Task { @MainActor in
-                        guard let self,let player,self.player === player,self.generation == current else { return }
-                        self.next()
-                    }
-                }
-                statusObserver=playerItem.observe(\.status,options:[.initial,.new]) { [weak self] item,_ in
-                    guard item.status == .failed else { return }
-                    Task { @MainActor in
-                        guard let self,self.player?.currentItem === item else { return }
-                        self.preparing=false
+            }
+            // The spinner stays until the item can play; a failure shows its reason.
+            statusObserver=playerItem.observe(\.status,options:[.initial,.new]) { [weak self] item,_ in
+                let status=item.status
+                guard status != .unknown else { return }
+                Task { @MainActor in
+                    guard let self,self.player?.currentItem === item,self.generation == current else { return }
+                    self.preparing=false
+                    if status == .failed,self.failure == nil {
                         self.failure=Self.playbackFailure(item.error)
                         self.player?.pause()
                     }
                 }
-                failureObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:playerItem,queue:.main) { [weak self] note in
-                    Task { @MainActor in
-                        guard let self,self.player?.currentItem === playerItem else { return }
-                        let error=note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-                        self.preparing=false
-                        self.failure=Self.playbackFailure(error)
-                        self.player?.pause()
-                    }
+            }
+            failureObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:playerItem,queue:.main) { [weak self] note in
+                Task { @MainActor in
+                    guard let self,self.player?.currentItem === playerItem,self.failure == nil else { return }
+                    let error=note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                    self.preparing=false
+                    self.failure=Self.playbackFailure(error)
+                    self.player?.pause()
                 }
-                player.play()
+            }
+            player.play()
+            Task { [self] in
+                if let problem=await NativeMedia.problem(asset) {
+                    guard generation == current,!cancel.isCancelled else { return }
+                    // The file cannot play here: let go of the player and say why.
+                    dropPlayer()
+                    preparing=false;failure=problem;return
+                }
+                guard generation == current,!cancel.isCancelled else { return }
                 if let length=try? await asset.load(.duration).seconds,length.isFinite,generation == current { duration=length }
                 if item.kind == .audio {
                     await readTags(asset,duration:duration,current:current)
@@ -418,13 +460,29 @@ private struct PictureBox:@unchecked Sendable {
         token.cancel()
         generation=UUID()
         fullPictureTask?.cancel();fullPictureTask=nil;fullPictureURL=nil
+        dropPlayer()
+        image=nil;preparing=false;failure=nil;title="";artist="";artwork=nil;duration=0
+        clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();zoom=ZoomTransform()
+        noteTask?.cancel();noteTask=nil;jumpNote=nil
+    }
+    /// The player plays up to 100 %; the boost adds the rest. The boost is added to an item only when it is first needed.
+    private func applyVolume() {
+        player?.volume=min(1,volume)
+        boost.gain=max(1,volume)
+        guard volume>1,let item=player?.currentItem,boostedItem !== item else { return }
+        boostedItem=item
+        let boost=boost
+        Task { [weak item] in
+            guard let item,let tracks=try? await item.asset.loadTracks(withMediaType:.audio),!tracks.isEmpty,let mix=boost.audioMix(for:tracks) else { return }
+            item.audioMix=mix
+        }
+    }
+    /// Stops the player and removes its observers.
+    private func dropPlayer() {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver);self.endObserver=nil }
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver);self.failureObserver=nil }
         statusObserver?.invalidate();statusObserver=nil
         player?.pause();player?.replaceCurrentItem(with:nil);player=nil
-        image=nil;preparing=false;failure=nil;title="";artist="";artwork=nil;duration=0
-        clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();zoom=ZoomTransform()
-        noteTask?.cancel();noteTask=nil;jumpNote=nil
     }
     private func readTags(_ asset:AVURLAsset,duration:Double,current:UUID) async {
         let url=asset.url
@@ -452,6 +510,39 @@ private struct PictureBox:@unchecked Sendable {
         if entry.duration == nil,duration>0 { entry.duration=duration }
         if entry.bytes == nil { entry.bytes=(try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize).map(Int64.init) }
         info[url]=entry
+    }
+    private func cachedPicture(_ url:URL,maxPixel:Int)->NSImage? {
+        guard let entry=pictureCache.object(forKey:url as NSURL),entry.maxPixel >= maxPixel else { return nil }
+        return entry.image
+    }
+    /// Decodes a photo in the background and keeps it in the cache. Work already running for the same
+    /// photo (at the same size or larger) is shared, so a prefetched photo is not decoded twice.
+    private func decodePicture(_ url:URL,maxPixel:Int,priority:TaskPriority)->Task<PictureBox,Never> {
+        if let running=decoding[url],running.maxPixel >= maxPixel { return running.task }
+        let task=Task.detached(priority:priority) { PictureBox(image:Self.picture(url,maxPixel:maxPixel)) }
+        decoding[url]=(maxPixel,task)
+        Task { [weak self] in
+            let box=await task.value
+            guard let self else { return }
+            if self.decoding[url]?.task == task { self.decoding[url]=nil }
+            guard !self.closed,let picture=box.image else { return }
+            if let old=self.pictureCache.object(forKey:url as NSURL),old.maxPixel>maxPixel { return }
+            self.pictureCache.setObject(CachedPicture(image:picture,maxPixel:maxPixel),forKey:url as NSURL,cost:Self.pictureCost(picture))
+        }
+        return task
+    }
+    /// Decodes the photos just after and before the current one, at the same size, so the arrows and
+    /// the scroll wheel show them at once. With shuffle the next item is not known yet; only the way back is.
+    /// A very large window prefetches less, so the current photo stays in the cache.
+    private func prefetchNeighbours(maxPixel:Int) {
+        var targets:[PlayItem]=[]
+        if !navigator.shuffle { var ahead=navigator;if ahead.next(),let next=ahead.item { targets.append(next) } }
+        var back=navigator;if back.previous(),let previous=back.item { targets.append(previous) }
+        let estimate=max(1,maxPixel*maxPixel*3)
+        let room=max(0,pictureCache.totalCostLimit/estimate-1)
+        for target in targets.filter({ $0.kind == .photo && $0.url != item?.url }).prefix(room) where cachedPicture(target.url,maxPixel:maxPixel) == nil {
+            _=decodePicture(target.url,maxPixel:maxPixel,priority:.utility)
+        }
     }
     /// When a photo is zoomed past the base size, load the full-resolution copy once.
     private func upgradePhotoIfNeeded() {
@@ -483,7 +574,8 @@ private struct PictureBox:@unchecked Sendable {
     private nonisolated static func decode(_ url:URL,maxPixel:Int)->NSImage? {
         if url.pathExtension.lowercased() == "gif" { return NSImage(contentsOf:url) }
         guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else { return NSImage(contentsOf:url) }
-        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxPixel]
+        // Decoded here, in the background, so the main thread only has to show it.
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxPixel,kCGImageSourceShouldCacheImmediately:true]
         guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else { return NSImage(contentsOf:url) }
         return NSImage(cgImage:image,size:.zero)
     }
@@ -525,6 +617,10 @@ struct MediaPlayerView:View {
     @State private var dropTarget=false
     @State private var volumeShown=false
     @State private var started=false
+    /// The arrows at the sides of a song view. They show while the mouse moves and fade a moment after it stops.
+    @State private var arrowsShown=false
+    @State private var overArrow=false
+    @State private var arrowTask:Task<Void,Never>?
     /// Opens with the playlist shown (for the screen audit).
     var openList=false
     @State private var pointerInList=false
@@ -543,7 +639,7 @@ struct MediaPlayerView:View {
                         let step=CGSize(width:drag.translation.width-dragSoFar.width,height:drag.translation.height-dragSoFar.height)
                         dragSoFar=drag.translation;model.pan(by:step)
                     }.onEnded { _ in dragSoFar = .zero },including:model.zoom.scale>1 ? .all:.subviews)
-                if model.preparing { ProgressView().controlSize(.large).tint(.white) }
+                if model.preparing { DelayedSpinner() }
                 if let failure=model.failure {
                     VStack(spacing:8) { Image(systemName:"exclamationmark.triangle").font(.system(size:30));Text(verbatim:failure).font(.system(size:13)) }.foregroundStyle(.white.opacity(0.8))
                 }
@@ -551,11 +647,19 @@ struct MediaPlayerView:View {
                     Text(verbatim:note).font(.system(size:22,weight:.semibold,design:.rounded)).foregroundStyle(.white)
                         .padding(.horizontal,18).padding(.vertical,10).background(.ultraThinMaterial,in:Capsule())
                 }
+                if model.item?.kind == .audio {
+                    HStack {
+                        viewArrow("chevron.left",help:"Previous view") { model.previousVisual() }
+                        Spacer()
+                        viewArrow("chevron.right",help:"Next view") { model.nextVisual() }
+                    }.padding(.horizontal,22).padding(.bottom,40)
+                        .opacity(arrowsShown ? 1:0).allowsHitTesting(arrowsShown)
+                }
                 VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
             }.frame(minWidth:0,maxWidth:.infinity).clipped()
             // The bar shows while the pointer is in the bottom strip of the stage, like the Dock.
             .onContinuousHover(coordinateSpace:.local) { phase in
-                if case .active(let point)=phase { nearBar=point.y>model.stageFrame.height-Self.barZone } else { nearBar=false }
+                if case .active(let point)=phase { nearBar=point.y>model.stageFrame.height-Self.barZone;showArrows() } else { nearBar=false;hideArrows() }
                 updateBar()
             }
         }
@@ -570,11 +674,15 @@ struct MediaPlayerView:View {
         .background(PlayerKeys(onKey:{ handle($0) },onZoomEvent:{ event,anchor in zoomEvent(event,anchor:anchor) },onScroll:{ step in
             guard !pointerInList else { return false }
             if step>0 { model.next() } else { model.previous() };return true
+        },onVolume:{ amount in
+            // Up and down change the volume of a video or a song. A photo has no sound, so nothing happens.
+            guard !pointerInList,model.item.map({ $0.kind != .photo }) == true else { return false }
+            model.changeVolume(by:amount);return true
         }))
         // Minimize keeps the player going; only closing the window stops it (see PlayerWindows).
         .onAppear { if !started { started=true;model.load() };updateBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { model.listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
         .onChange(of:volumeShown) { _ in updateBar() }
-        // A closed list must not leave the pointer marked inside it, or the scroll wheel stops changing items.
+        // A closed list must not leave the pointer marked inside it, or swipes and the scroll wheel stop working.
         .onChange(of:model.listShown) { shown in
             if shown { clampListWidth() } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
         }
@@ -621,10 +729,10 @@ struct MediaPlayerView:View {
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 HStack(spacing:10) {
                     Button { model.previous() } label:{ Image(systemName:"backward.fill").font(.system(size:18)).frame(width:42,height:34) }
-                        .help("Previous (← or scroll up)").disabled(!canStep)
+                        .help("Previous (← or swipe right)").disabled(!canStep)
                     PlayPauseButton(clock:model.clock,enabled:model.item != nil && model.item?.kind != .photo) { model.togglePlay() }
                     Button { model.next() } label:{ Image(systemName:"forward.fill").font(.system(size:18)).frame(width:42,height:34) }
-                        .help("Next (→ or scroll down)").disabled(!canStep)
+                        .help("Next (→ or swipe left)").disabled(!canStep)
                 }
                 HStack(spacing:6) {
                     volumeControl
@@ -741,7 +849,7 @@ struct MediaPlayerView:View {
             .popover(isPresented:$volumeShown,arrowEdge:.top) {
                 VStack(spacing:10) {
                     Text(verbatim:"\(Int((model.muted ? 0:model.volume)*100))%").font(.system(size:11,weight:.medium).monospacedDigit()).foregroundStyle(.secondary)
-                    VerticalSlider(value:Binding(get:{ Double(model.muted ? 0:model.volume) },set:{ model.volume=Float($0);if model.muted,$0>0 { model.muted=false } }))
+                    VerticalSlider(value:Binding(get:{ Double(model.muted ? 0:min(1,model.volume)) },set:{ model.volume=Float($0);if model.muted,$0>0 { model.muted=false } }))
                         .frame(width:24,height:130).accessibilityLabel("Volume")
                     Button { model.muted.toggle() } label:{ Image(systemName:model.muted ? "speaker.slash.fill":"speaker.fill").frame(width:24,height:20) }
                         .buttonStyle(.plain).help(model.muted ? "Sound on":"Mute")
@@ -755,6 +863,30 @@ struct MediaPlayerView:View {
     func toggle(_ symbol:String,on:Bool,help:String,action:@escaping ()->Void)->some View {
         Button(action:action) { Image(systemName:symbol).font(.system(size:16,weight:.semibold)).frame(width:36,height:32) }
             .buttonStyle(PlayerButtonStyle(on:on)).help(help).accessibilityLabel(help).accessibilityAddTraits(on ? .isSelected:[])
+    }
+    /// A soft round arrow at the side of a song view.
+    func viewArrow(_ symbol:String,help:String,action:@escaping ()->Void)->some View {
+        Button { action();showArrows() } label:{
+            Image(systemName:symbol).font(.system(size:20,weight:.light)).foregroundStyle(.white.opacity(0.75))
+                .frame(width:46,height:46).background(Color.white.opacity(0.08),in:Circle())
+                .contentShape(Circle())
+        }.buttonStyle(.plain).help(help).accessibilityLabel(help)
+            .onHover { inside in overArrow=inside;if !inside { showArrows() } }
+    }
+    /// Shows the arrows (only for a song) and hides them again 2.5 seconds after the mouse stops.
+    func showArrows() {
+        guard model.item?.kind == .audio else { return }
+        if !arrowsShown { withAnimation(.easeOut(duration:0.3)) { arrowsShown=true } }
+        arrowTask?.cancel()
+        arrowTask=Task {
+            try? await Task.sleep(nanoseconds:2_500_000_000)
+            guard !Task.isCancelled,!overArrow else { return }
+            withAnimation(.easeInOut(duration:0.8)) { arrowsShown=false }
+        }
+    }
+    func hideArrows() {
+        arrowTask?.cancel();arrowTask=nil;overArrow=false
+        if arrowsShown { withAnimation(.easeInOut(duration:0.5)) { arrowsShown=false } }
     }
     /// The height of the bottom strip that shows the bar: the bar itself and some room above it.
     static let barZone:CGFloat=120
@@ -804,6 +936,9 @@ struct MediaPlayerView:View {
         case .forward: model.jump(forward:true)
         case .back: model.jump(forward:false)
         case .fullScreen: NSApp.keyWindow?.toggleFullScreen(nil)
+        case .colours:
+            guard model.item?.kind == .audio else { return false }
+            model.nextColours()
         case .close:
             // Esc steps back one level and never closes the player: full screen, then the volume, then the list.
             if let window=NSApp.keyWindow,window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
@@ -878,7 +1013,20 @@ struct PlaylistThumbnail:View {
     }
 }
 
-/// A photo fitted to the window. A GIF keeps moving.
+/// The loading spinner. It shows only when loading takes a moment, so a quick change of item does not flash it.
+struct DelayedSpinner:View {
+    @State private var shown=false
+    var body:some View {
+        ProgressView().controlSize(.large).tint(.white).opacity(shown ? 1:0)
+            .task {
+                try? await Task.sleep(nanoseconds:250_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeIn(duration:0.15)) { shown=true }
+            }
+    }
+}
+
+/// A photo fitted to the window. A GIF keeps moving. A new photo fades in over the last one.
 struct AnimatedImageView:NSViewRepresentable {
     let image:NSImage
     var zoom=ZoomTransform()
@@ -888,7 +1036,7 @@ struct AnimatedImageView:NSViewRepresentable {
         var zoom=ZoomTransform() { didSet { if oldValue != zoom { zoom.apply(to:layer,bounds:bounds) } } }
         override init(frame:NSRect) {
             super.init(frame:frame);wantsLayer=true;layer?.masksToBounds=true
-            imageView.imageScaling = .scaleProportionallyUpOrDown;imageView.animates=true;imageView.autoresizingMask=[.width,.height];imageView.frame=bounds
+            imageView.wantsLayer=true;imageView.imageScaling = .scaleProportionallyUpOrDown;imageView.animates=true;imageView.autoresizingMask=[.width,.height];imageView.frame=bounds
             addSubview(imageView)
         }
         required init?(coder:NSCoder) { fatalError() }
@@ -899,7 +1047,15 @@ struct AnimatedImageView:NSViewRepresentable {
         let view=Container();view.setContentCompressionResistancePriority(.defaultLow,for:.horizontal);view.setContentCompressionResistancePriority(.defaultLow,for:.vertical)
         view.imageView.image=image;return view
     }
-    func updateNSView(_ view:Container,context:Context) { if view.imageView.image !== image { view.imageView.image=image };view.zoom=zoom }
+    func updateNSView(_ view:Container,context:Context) {
+        if view.imageView.image !== image {
+            // A short cross-fade. The pixels are the same; only the change between photos is softer.
+            let fade=CATransition();fade.type = .fade;fade.duration=0.16;fade.timingFunction=CAMediaTimingFunction(name:.easeOut)
+            view.imageView.layer?.add(fade,forKey:"fade")
+            view.imageView.image=image
+        }
+        view.zoom=zoom
+    }
 }
 
 /// Zoom and pan as a layer transform. The scale is about the middle of the view; the offset is in points, y down.
@@ -936,24 +1092,31 @@ struct ZoomTransform:Equatable {
     }
 }
 
-/// The player's keys and the mouse wheel. → or scroll down: next. ← or scroll up: previous.
+/// The player's keys and the mouse wheel. →: next. ←: previous. Scroll up or down: volume.
+/// On a trackpad, a two-finger swipe to the left shows the next item and to the right the previous one.
 /// Space: play or pause. ↑ ↓: jump forward or back. F: full screen. Esc: leave full screen or close.
 struct PlayerKeys:NSViewRepresentable {
-    enum Key { case next,previous,play,forward,back,fullScreen,close,zoomIn,zoomOut,zoomReset }
+    enum Key { case next,previous,play,forward,back,fullScreen,close,zoomIn,zoomOut,zoomReset,colours }
     let onKey:(Key)->Bool
     /// Pinch and scroll events for zooming, with the pointer in window points (top-left origin).
     var onZoomEvent:(NSEvent,CGPoint)->Bool = { _,_ in false }
+    /// Next (1) or previous (-1): a sideways swipe on a trackpad, or a sideways mouse wheel.
     var onScroll:(Int)->Bool = { _ in false }
+    /// A change of volume from up and down scrolling.
+    var onVolume:(Float)->Bool = { _ in false }
     final class KeyView:NSView {
         var onKey:((Key)->Bool)?
         var onZoomEvent:((NSEvent,CGPoint)->Bool)?
         var onScroll:((Int)->Bool)?
+        var onVolume:((Float)->Bool)?
         private func anchor(_ event:NSEvent,in window:NSWindow)->CGPoint {
             let height=window.contentView?.bounds.height ?? 0
             return CGPoint(x:event.locationInWindow.x,y:height-event.locationInWindow.y)
         }
         private var monitors:[Any]=[]
         private var stepper=ScrollStepper(pointsPerStep:60,minimumInterval:0.25)
+        /// Sideways two-finger swipes on a trackpad (up and down are for the volume): fingers left for the next item, right for the previous one.
+        private var swipe=SwipeStepper()
         override func hitTest(_ point:NSPoint)->NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -987,6 +1150,7 @@ struct PlayerKeys:NSViewRepresentable {
                 case 125: key = .back
                 case 49: key = .play
                 case 3: key = .fullScreen
+                case 8: key = .colours
                 case 53: key = .close
                 default: key=nil
                 }
@@ -1007,16 +1171,46 @@ struct PlayerKeys:NSViewRepresentable {
             }) { monitors.append(pinch) }
             if let wheel=NSEvent.addLocalMonitorForEvents(matching:.scrollWheel,handler:{ [weak self] event in
                 guard let self,let window=self.window,event.window === window else { return event }
-                if self.onZoomEvent?(event,self.anchor(event,in:window)) == true { self.stepper.reset();return nil }
-                let step=self.stepper.step(deltaY:Double(event.scrollingDeltaY),precise:event.hasPreciseScrollingDeltas,momentum:!event.momentumPhase.isEmpty,time:event.timestamp)
-                guard step != 0 else { return event }
-                return self.onScroll?(step) == true ? nil:event
+                if self.onZoomEvent?(event,self.anchor(event,in:window)) == true { self.stepper.reset();self.swipe.begin();return nil }
+                let precise=event.hasPreciseScrollingDeltas,momentum = !event.momentumPhase.isEmpty
+                if precise {
+                    // A trackpad: each touch starts a new swipe, which goes sideways or up and down.
+                    if event.phase.contains(.began) || event.phase.contains(.mayBegin) { self.swipe.begin() }
+                    if self.swipe.axis == .horizontal && momentum { return event }
+                    if !momentum && !event.phase.isEmpty {
+                        // The fingers' own direction: with natural scrolling the delta follows the fingers.
+                        let dx=Double(event.scrollingDeltaX),fingerDX=event.isDirectionInvertedFromDevice ? dx:-dx
+                        let side=self.swipe.step(fingerDX:fingerDX,dy:Double(event.scrollingDeltaY))
+                        if self.swipe.axis == .horizontal {
+                            guard side != 0 else { return event }
+                            return self.onScroll?(side) == true ? nil:event
+                        }
+                    }
+                } else if abs(event.scrollingDeltaX)>abs(event.scrollingDeltaY) {
+                    // A mouse with a sideways wheel or tilt: one item per notch.
+                    let step=self.stepper.step(deltaY:Double(event.scrollingDeltaX),precise:false,momentum:momentum,time:event.timestamp)
+                    guard step != 0 else { return event }
+                    return self.onScroll?(step) == true ? nil:event
+                }
+                // Up and down change the volume: fingers (or the wheel) up for louder, down for softer.
+                // With natural scrolling the delta is the reverse of the fingers' direction.
+                let dy=Double(event.scrollingDeltaY),up=event.isDirectionInvertedFromDevice ? -dy:dy
+                guard up != 0,!momentum else { return event }
+                let amount:Float
+                if precise {
+                    // A trackpad changes it smoothly: about 2.5 cm of finger travel goes from silent to full.
+                    guard self.swipe.axis == .vertical || event.phase.isEmpty else { return event }
+                    amount=Float(up*0.004)
+                } else {
+                    amount=up>0 ? 0.05:-0.05 // A mouse wheel: 5 % a notch.
+                }
+                return self.onVolume?(amount) == true ? nil:event
             }) { monitors.append(wheel) }
         }
         deinit { monitors.forEach(NSEvent.removeMonitor) }
     }
-    func makeNSView(context:Context)->KeyView { let view=KeyView();view.onKey=onKey;view.onZoomEvent=onZoomEvent;view.onScroll=onScroll;return view }
-    func updateNSView(_ view:KeyView,context:Context) { view.onKey=onKey;view.onZoomEvent=onZoomEvent;view.onScroll=onScroll }
+    func makeNSView(context:Context)->KeyView { let view=KeyView();view.onKey=onKey;view.onZoomEvent=onZoomEvent;view.onScroll=onScroll;view.onVolume=onVolume;return view }
+    func updateNSView(_ view:KeyView,context:Context) { view.onKey=onKey;view.onZoomEvent=onZoomEvent;view.onScroll=onScroll;view.onVolume=onVolume }
 }
 
 /// The details of one playlist file.

@@ -12,7 +12,7 @@ import NarplayerCore
         for _ in 0..<100 { if model != nil { break };await sleep(0.1) }
         guard let model else { try? Data("no player".utf8).write(to:output);NSApp.terminate(nil);return }
         // The test changes the owner's player settings; it puts them back at the end.
-        let saved=(UserDefaults.standard.object(forKey:"playerVisual"),UserDefaults.standard.object(forKey:"playerFilter"),UserDefaults.standard.object(forKey:"playerShuffle"),UserDefaults.standard.object(forKey:"playerVolume"),UserDefaults.standard.object(forKey:"playerMuted"))
+        let saved=(UserDefaults.standard.object(forKey:"playerVisual"),UserDefaults.standard.object(forKey:"playerFilter"),UserDefaults.standard.object(forKey:"playerShuffle"),UserDefaults.standard.object(forKey:"playerVolume"),UserDefaults.standard.object(forKey:"playerMuted"),UserDefaults.standard.object(forKey:"playerColours"))
         func state() async -> String {
             for _ in 0..<150 { if !model.preparing,(model.image != nil || model.player != nil || model.failure != nil) { break };await sleep(0.1) }
             await sleep(1.2)
@@ -123,12 +123,33 @@ import NarplayerCore
             if model.duration>70 { model.seek(60);await sleep(0.8) }
             let seconds=model.duration>0 ? model.duration:1
             log.append("rhythm steps=\(model.rhythm.energy.count) beats=\(model.rhythm.beats.count) (\(String(format:"%.1f",Double(model.rhythm.beats.count)/seconds*60)) a minute)")
-            for visual in 6...9 {
+            model.colours = .soft
+            for visual in 1...8 {
                 model.visual=visual;await sleep(0.6)
                 if let view=window.contentView,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
                     view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("visual\(visual).png"))
                 }
             }
+            // The other colour moods, on the first view.
+            for mood in [SongColours.night,.bright] {
+                model.colours=mood
+                for visual in [1,4,8] {
+                    model.visual=visual;await sleep(0.6)
+                    if let view=window.contentView,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                        view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("colours-\(mood.name)\(visual).png"))
+                    }
+                }
+            }
+            model.colours = .soft
+        }
+        // Past 100 %, the boost tap runs on the song (muted, so the test is silent).
+        if let index=model.navigator.items.firstIndex(where:{ $0.kind == .audio }) {
+            model.jump(to:index);_=await state()
+            let before=(model.volume,model.muted)
+            model.muted=true;model.volume=1.5;await sleep(1)
+            let first=model.boostedFrames;await sleep(0.5)
+            log.append("boost 150 % → tap running=\(model.boostedFrames>first) player volume=\(model.player?.volume ?? -1)")
+            model.volume=before.0;model.muted=before.1
         }
         // Minimized, the player keeps playing.
         if let window=NSApp.windows.first(where:{ $0.isVisible && $0 is PlayerWindow }) {
@@ -143,7 +164,7 @@ import NarplayerCore
             log.append("minimized → dock=\(NSApp.activationPolicy() == .regular ? "shown":"hidden") playing=\(moving)")
             window.deminiaturize(nil);await sleep(1)
         } else { log.append("minimized → no player window") }
-        for (key,value) in [("playerVisual",saved.0),("playerFilter",saved.1),("playerShuffle",saved.2),("playerVolume",saved.3),("playerMuted",saved.4)] {
+        for (key,value) in [("playerVisual",saved.0),("playerFilter",saved.1),("playerShuffle",saved.2),("playerVolume",saved.3),("playerMuted",saved.4),("playerColours",saved.5)] {
             if let value { UserDefaults.standard.set(value,forKey:key) } else { UserDefaults.standard.removeObject(forKey:key) }
         }
         try? Data(log.joined(separator:"\n").utf8).write(to:output)
