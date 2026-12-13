@@ -22,6 +22,7 @@ import NarplayerCore
             return "\(model.counter) kind=\(kind) shown=\(shown) playing=\(moving) failure=\(model.failure ?? "-")"
         }
         log.append("start  "+(await state()))
+        log.append("open   "+OpenTiming.summary)
         for _ in 0..<3 { model.next();log.append("→      "+(await state())) }
         model.previous();log.append("←      "+(await state()))
         model.shuffle=true;model.next();log.append("shuffle→ "+(await state()))

@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 /// Carries a decoded picture from the background task to the main actor. The image is made in the
 /// task and is only read after that, so the transfer is safe.
-private struct PictureBox:@unchecked Sendable {
+struct PictureBox:@unchecked Sendable {
     let image:NSImage?
 }
 
@@ -47,6 +47,10 @@ private final class CachedPicture {
     @Published var zoom=ZoomTransform()
     /// The stage's size and its frame in the window (top-left origin), for zooming at the pointer.
     var stageFrame=CGRect.zero
+    /// The window's size when it opens. The first photo is decoded for it before the stage is laid out.
+    var plannedSize=CGSize.zero
+    /// The first frame of the video the window opened with. It shows until the video has a frame of its own.
+    @Published private(set) var poster:(url:URL,image:NSImage)?
     /// Sound level from 0 to 2 (200 %), and mute. Past 100 % the sound is boosted (see VolumeBoost).
     /// Both are remembered, but only up to 100 %, so a new window never starts very loud.
     @Published var volume:Float { didSet { applyVolume();UserDefaults.standard.set(min(1,volume),forKey:"playerVolume") } }
@@ -209,6 +213,18 @@ private final class CachedPicture {
         let before=navigator.current
         guard navigator.append(items)>0 else { return }
         if before == nil { load() }
+        readInfo()
+    }
+    /// The list becomes these items (a Finder selection that came in parts). The item on screen stays.
+    func replaceList(_ items:[PlayItem]) {
+        guard !closed,!items.isEmpty else { return }
+        let shown=item?.url
+        var next=PlayNavigator(items:items,filter:navigator.filter,shuffle:navigator.shuffle,repeats:navigator.repeats)
+        if let shown,let index=items.firstIndex(where:{ $0.url == shown }) {
+            next.jump(to:index);navigator=next
+            // The photos beside it are known only now.
+            if item?.kind == .photo,image != nil { prefetchNeighbours(maxPixel:Self.pictureBasePixel(stage:stageFrame.isEmpty ? CGRect(origin:.zero,size:plannedSize):stageFrame)) }
+        } else { navigator=next;load() }
         readInfo()
     }
     /// Takes items out of the list. The files stay where they are.
@@ -374,14 +390,17 @@ private final class CachedPicture {
         switch item.kind {
         case .photo:
             let url=item.url
-            let maxPixel=Self.pictureBasePixel(stage:stageFrame)
+            let stage=stageFrame.isEmpty && plannedSize != .zero ? CGRect(origin:.zero,size:plannedSize):stageFrame
+            let maxPixel=Self.pictureBasePixel(stage:stage)
             if let cached=cachedPicture(url,maxPixel:maxPixel) {
                 image=cached
                 prefetchNeighbours(maxPixel:maxPixel)
                 return
             }
-            // The last photo stays on screen until this one is ready, so there is no black flash between photos.
-            image=previousPhoto
+            // Until this photo is ready, a smaller copy of it stays on screen, or else the last photo,
+            // so there is no black flash between photos.
+            let placeholder=cachedPicture(url,maxPixel:0) ?? previousPhoto
+            image=placeholder
             preparing=true
             let decode=decodePicture(url,maxPixel:maxPixel,priority:.userInitiated)
             Task {
@@ -389,7 +408,7 @@ private final class CachedPicture {
                 guard generation == current,!cancel.isCancelled else { return }
                 preparing=false
                 // A full-resolution copy loaded after a quick zoom is not replaced by the smaller one.
-                guard image == nil || image === previousPhoto else { return }
+                guard image == nil || image === placeholder else { return }
                 if let picture=box.image {
                     image=picture
                     prefetchNeighbours(maxPixel:maxPixel)
@@ -401,6 +420,7 @@ private final class CachedPicture {
         case .video,.audio:
             preparing=true
             let url=item.url
+            if poster != nil,poster?.url != url { poster=nil }
             // One asset for the player, the playability check, the duration and the tags. The player starts
             // at once and the check runs beside it, so a good file does not wait for the check to finish.
             let asset=AVURLAsset(url:url)
@@ -520,6 +540,20 @@ private final class CachedPicture {
     private func decodePicture(_ url:URL,maxPixel:Int,priority:TaskPriority)->Task<PictureBox,Never> {
         if let running=decoding[url],running.maxPixel >= maxPixel { return running.task }
         let task=Task.detached(priority:priority) { PictureBox(image:Self.picture(url,maxPixel:maxPixel)) }
+        track(task,url:url,maxPixel:maxPixel)
+        return task
+    }
+    /// The window opened with this photo, already decoding (see Opening). The first load waits for the same work.
+    func adoptPicture(_ task:Task<PictureBox,Never>,url:URL,maxPixel:Int) {
+        guard decoding[url] == nil,cachedPicture(url,maxPixel:maxPixel) == nil else { return }
+        track(task,url:url,maxPixel:maxPixel)
+    }
+    func showPoster(_ image:NSImage?,for url:URL) {
+        guard let image,item?.url == url else { return }
+        poster=(url,image)
+    }
+    /// Keeps a decode in `decoding` while it runs, then puts its picture in the cache.
+    private func track(_ task:Task<PictureBox,Never>,url:URL,maxPixel:Int) {
         decoding[url]=(maxPixel,task)
         Task { [weak self] in
             let box=await task.value
@@ -529,7 +563,6 @@ private final class CachedPicture {
             if let old=self.pictureCache.object(forKey:url as NSURL),old.maxPixel>maxPixel { return }
             self.pictureCache.setObject(CachedPicture(image:picture,maxPixel:maxPixel),forKey:url as NSURL,cost:Self.pictureCost(picture))
         }
-        return task
     }
     /// Decodes the photos just after and before the current one, at the same size, so the arrows and
     /// the scroll wheel show them at once. With shuffle the next item is not known yet; only the way back is.
@@ -698,7 +731,7 @@ struct MediaPlayerView:View {
             if let image=model.image { AnimatedImageView(image:image,zoom:model.zoom) } else { Color.clear }
         case .video?:
             if let player=model.player {
-                VideoLayerView(player:player,onTime:{ if model.player === player { model.clock.time=$0 } },onPlayback:{ if model.player === player { model.clock.playing=$0 } },zoom:model.zoom).id(ObjectIdentifier(player))
+                VideoLayerView(player:player,onTime:{ if model.player === player { model.clock.time=$0 } },onPlayback:{ if model.player === player { model.clock.playing=$0 } },zoom:model.zoom,poster:model.poster?.url == model.item?.url ? model.poster?.image:nil).id(ObjectIdentifier(player))
             } else { Color.clear }
         case .audio?:
             ZStack {
@@ -1045,7 +1078,7 @@ struct AnimatedImageView:NSViewRepresentable {
     }
     func makeNSView(context:Context)->Container {
         let view=Container();view.setContentCompressionResistancePriority(.defaultLow,for:.horizontal);view.setContentCompressionResistancePriority(.defaultLow,for:.vertical)
-        view.imageView.image=image;return view
+        view.imageView.image=image;OpenTiming.mark("picture");return view
     }
     func updateNSView(_ view:Container,context:Context) {
         if view.imageView.image !== image {

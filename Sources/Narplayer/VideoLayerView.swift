@@ -11,11 +11,27 @@ struct VideoLayerView:NSViewRepresentable {
     var onPlayback:(Bool)->Void = {_ in}
     /// The player's zoom and pan (the editors leave it at none).
     var zoom=ZoomTransform()
+    /// A still of the first frame, shown until the video has a frame of its own (when the window opens).
+    var poster:NSImage?=nil
     final class LayerView:NSView {
         let playerLayer=AVPlayerLayer()
         var zoom=ZoomTransform() { didSet { if oldValue != zoom { zoom.apply(to:layer,bounds:bounds) } } }
         var rotation=0 { didSet { if oldValue != rotation { needsLayout=true } } }
         var flip=false { didSet { if oldValue != flip { needsLayout=true } } }
+        private var readyWatch:NSKeyValueObservation?
+        /// The still lies under the player layer, which covers it with the same picture once it can.
+        func showPoster(_ image:NSImage?) {
+            guard let image,!playerLayer.isReadyForDisplay,let still=image.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return }
+            layer?.contentsGravity = .resizeAspect;layer?.contents=still
+            readyWatch=playerLayer.observe(\.isReadyForDisplay,options:[.new]) { [weak self] layer,_ in
+                guard layer.isReadyForDisplay else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    // A moment later, so the first video frame is on screen before the still goes.
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.1) { self.layer?.contents=nil;self.readyWatch=nil }
+                }
+            }
+        }
         override init(frame:NSRect) {
             super.init(frame:frame)
             wantsLayer=true;layer=CALayer();layer?.backgroundColor=NSColor.black.cgColor;layer?.masksToBounds=true
@@ -40,12 +56,13 @@ struct VideoLayerView:NSViewRepresentable {
     func makeCoordinator()->PlaybackObserver { PlaybackObserver() }
     func makeNSView(context:Context)->LayerView {
         let view=LayerView();view.setAccessibilityElement(false)
-        view.playerLayer.player=player;view.rotation=rotation;view.flip=flip
+        view.playerLayer.player=player;view.rotation=rotation;view.flip=flip;view.showPoster(poster)
         context.coordinator.observe(player,onTime:onTime,onPlayback:onPlayback);return view
     }
     func updateNSView(_ view:LayerView,context:Context) {
         if view.playerLayer.player !== player { view.playerLayer.player=player }
         view.rotation=rotation;view.flip=flip;view.zoom=zoom
+        if view.layer?.contents == nil { view.showPoster(poster) }
         context.coordinator.observe(player,onTime:onTime,onPlayback:onPlayback)
     }
     static func dismantleNSView(_ view:LayerView,coordinator:PlaybackObserver) { coordinator.stopObserving();view.playerLayer.player=nil }

@@ -11,21 +11,65 @@ extension Color { static let narplayer=Color(nsColor:.narplayer) }
 final class PlayerWindow:NSWindow {
     let model:PlayerModel
     var onClose:()->Void={}
+    /// The opening zoom, kept until the window shows.
+    var opening:Opening?
     private var titleWatch:AnyCancellable?
-    init(model:PlayerModel) {
+    static let minimumSize=NSSize(width:640,height:420)
+    init(model:PlayerModel,frame:NSRect) {
         self.model=model
-        super.init(contentRect:NSRect(x:0,y:0,width:1100,height:760),styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
+        super.init(contentRect:frame,styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         titleVisibility = .hidden;titlebarAppearsTransparent=true;isReleasedWhenClosed=false
         appearance=NSAppearance(named:.darkAqua);backgroundColor = .black
-        collectionBehavior.insert(.fullScreenPrimary);contentMinSize=NSSize(width:640,height:420)
+        collectionBehavior.insert(.fullScreenPrimary);contentMinSize=Self.minimumSize
+        model.plannedSize=frame.size
         let hosting=NSHostingView(rootView:MediaPlayerView(model:model).tint(Color.narplayer));hosting.sizingOptions=[]
         contentView=hosting
         // The title (for the Window menu and Mission Control) follows the item on screen.
         titleWatch=model.$navigator.map { $0.item?.url }.removeDuplicates().sink { [weak self] url in
             self?.title=url?.lastPathComponent ?? "Narplayer";self?.representedURL=url
         }
+        acceptsMouseMovedEvents=true
+        setButtons(false,animated:false)
     }
-    override func close() { model.close();super.close();onClose();onClose={} }
+    override func close() { buttonsTask?.cancel();model.close();super.close();onClose();onClose={} }
+
+    // MARK: Almost frameless
+
+    /// The picture fills the window. The close, minimize and zoom buttons show only while the pointer
+    /// moves over the window, and fade a moment after it stops (they stay while the pointer is near them).
+    private var buttonsTask:Task<Void,Never>?
+    private var buttonsShown=true
+    private var buttons:[NSButton] { [.closeButton,.miniaturizeButton,.zoomButton].compactMap { standardWindowButton($0) } }
+    private func setButtons(_ shown:Bool,animated:Bool=true) {
+        guard shown != buttonsShown else { return }
+        buttonsShown=shown
+        let buttons=self.buttons
+        guard animated else { for button in buttons { button.alphaValue=shown ? 1:0 };return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration=shown ? 0.12:0.3
+            for button in buttons { button.animator().alphaValue=shown ? 1:0 }
+        }
+    }
+    override func sendEvent(_ event:NSEvent) {
+        switch event.type {
+        case .mouseMoved,.leftMouseDragged,.mouseEntered: pointerMoved()
+        case .mouseExited: if !NSMouseInRect(NSEvent.mouseLocation,frame,false) { buttonsTask?.cancel();setButtons(false) }
+        default: break
+        }
+        super.sendEvent(event)
+    }
+    private func pointerMoved() {
+        setButtons(true)
+        buttonsTask?.cancel()
+        buttonsTask=Task { [weak self] in
+            try? await Task.sleep(nanoseconds:2_000_000_000)
+            guard !Task.isCancelled,let self else { return }
+            // Near the buttons, they stay.
+            let point=NSEvent.mouseLocation
+            if NSMouseInRect(point,self.frame,false),point.y>self.frame.maxY-40,point.x<self.frame.minX+100 { return }
+            self.setButtons(false)
+        }
+    }
 
     // MARK: Menu commands for the item on screen
 
@@ -99,10 +143,15 @@ final class RecentItems:NSDocumentController {
     private var windows:[PlayerWindow]=[]
     private var openedAtLaunch=false
     private var launched=false
-    /// Finder can send one selection in several parts. Parts that arrive close together open one window.
-    /// The parts come within a few milliseconds, so a short wait is enough and the window opens quickly.
-    private var pending:[URL]=[]
-    private var pendingTask:Task<Void,Never>?
+    /// Finder can send one selection in several parts, a few milliseconds apart. The first part opens
+    /// a window at once; parts that come soon after it join the same window's list.
+    private final class Selection {
+        var urls:[URL]
+        var last=ProcessInfo.processInfo.systemUptime
+        var window:PlayerWindow?
+        init(_ urls:[URL]) { self.urls=urls }
+    }
+    private var selection:Selection?
     /// Lists being built. While one is built there is no window yet, but the app must not quit.
     private var opening=0
 
@@ -111,7 +160,7 @@ final class RecentItems:NSDocumentController {
         NSApp.mainMenu=Menus.make()
     }
     func applicationDidFinishLaunching(_ notification:Notification) {
-        launched=true
+        launched=true;OpenTiming.mark("launched")
         // Self-test for the player: --player-smoke OUT FILE...
         if let index=CommandLine.arguments.firstIndex(of:"--player-smoke"),index+2<CommandLine.arguments.count {
             let output=URL(fileURLWithPath:CommandLine.arguments[index+1])
@@ -122,26 +171,38 @@ final class RecentItems:NSDocumentController {
         // Wait one turn: files opened from Finder or Nar arrive just after launch.
         DispatchQueue.main.async { [self] in
             DefaultPlayer.offerOnce()
-            if !openedAtLaunch && windows.isEmpty && pending.isEmpty { showOpenPanel() }
+            if !openedAtLaunch && windows.isEmpty && opening == 0 { showOpenPanel() }
         }
     }
     func application(_ application:NSApplication,open urls:[URL]) {
         if !launched { openedAtLaunch=true }
-        pending+=urls
-        pendingTask?.cancel()
-        pendingTask=Task { [weak self] in
-            try? await Task.sleep(nanoseconds:150_000_000)
-            guard !Task.isCancelled,let self else { return }
-            self.openPending()
+        OpenTiming.mark("files")
+        let now=ProcessInfo.processInfo.systemUptime
+        if let selection,now-selection.last<0.15 {
+            selection.last=now
+            selection.urls=Self.ordered(selection.urls+urls)
+            for url in urls.prefix(10) { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
+            if let window=selection.window { rebuild(window,for:selection) }
+            return
         }
+        let selection=Selection(Self.ordered(urls))
+        self.selection=selection
+        open(selection.urls,selection:selection)
     }
-    /// Opens what Finder (or Nar) sent as one list, in name order and without repeats.
-    private func openPending() {
+    /// A selection in name order, without repeats.
+    private static func ordered(_ urls:[URL])->[URL] {
         var seen=Set<URL>()
-        let urls=pending.filter { seen.insert($0.standardizedFileURL).inserted }
+        return urls.filter { seen.insert($0.standardizedFileURL).inserted }
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-        pending=[];pendingTask=nil
-        if !urls.isEmpty { open(urls) }
+    }
+    /// A later part of the selection came: the window's list becomes the whole selection.
+    private func rebuild(_ window:PlayerWindow,for selection:Selection) {
+        let urls=selection.urls
+        Task { [weak self,weak window] in
+            let built=await Self.items(for:urls)
+            guard let self,let window,window.isVisible,self.selection === selection,selection.urls == urls,!built.items.isEmpty else { return }
+            window.model.replaceList(built.items)
+        }
     }
     /// A click on the Dock icon with no window open asks for files.
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
@@ -150,19 +211,66 @@ final class RecentItems:NSDocumentController {
     }
     /// The Open panel is a window too. When it closes, the player window is not there yet
     /// (the folder scan still runs), so the app must not quit at that moment.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { opening == 0 && pending.isEmpty }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { opening == 0 }
 
     /// Plays photos, videos and music in a new window. A folder plays the media inside it.
     /// The folder scan runs off the main actor, so a large folder does not freeze the app.
-    func open(_ urls:[URL],remember:Bool=true) {
+    /// The first picture is read at the same time (see Opening), so the window opens with it.
+    func open(_ urls:[URL],remember:Bool=true) { open(urls,remember:remember,selection:nil) }
+    private func open(_ urls:[URL],remember:Bool=true,selection:Selection?) {
         guard !urls.isEmpty else { return }
         opening+=1
+        var look=Self.firstFile(urls).flatMap { url in Opening(url,place:{ [weak self] pixels in self?.place(pixels) ?? .zero }) }
+        // One file opens with the media in its folder. Reading a protected folder (Downloads, Desktop,
+        // Documents) can wait a second or two for the system's privacy check, so the window does not
+        // wait for it: it opens with the file alone, and the folder joins the list when it is read.
+        let alone=urls.count == 1 ? look.map { PlayItem(url:$0.url,kind:$0.kind) }:nil
         Task { [weak self] in
             guard let self else { return }
-            let built=await Self.items(for:urls)
+            var asked=urls
+            let scan=Task { await Self.items(for:urls) }
+            var built=alone == nil ? await scan.value:await Self.wait(scan,seconds:0.1)
+            if built != nil {
+                // Parts of the selection that came while the list was built.
+                while let selection,selection.urls != asked { asked=selection.urls;built=await Self.items(for:asked) }
+                OpenTiming.mark("list")
+            }
             self.opening-=1
-            self.present(items:built.items,start:built.start,urls:urls,remember:remember)
+            let items=built?.items ?? alone.map { [$0] } ?? []
+            guard !items.isEmpty else { look?.cancel();self.nothingToPlay(asked);return }
+            if remember { for url in asked.prefix(10) { NSDocumentController.shared.noteNewRecentDocumentURL(url) } }
+            let model=PlayerModel(items:items,start:built == nil ? 0:built?.start)
+            // A folder, or shuffle: the first item is known only now.
+            if look?.url != model.item?.url {
+                look?.cancel()
+                look=model.item.flatMap { item in Opening(item.url,place:{ [weak self] pixels in self?.place(pixels) ?? .zero }) }
+            }
+            let frame=await look?.placed() ?? self.place(nil)
+            if let look,let task=look.picture { model.adoptPicture(task,url:look.url,maxPixel:look.maxPixel) }
+            let window=self.present(model,frame:frame,look:look)
+            selection?.window=window
+            if built == nil {
+                let folder=await scan.value
+                OpenTiming.mark("list")
+                if window.isVisible,selection == nil || selection?.urls == asked { window.model.replaceList(folder.items) }
+            }
+            if let selection,selection.urls != asked { self.rebuild(window,for:selection) }
         }
+    }
+    /// The task's result, or nil when it takes longer than `seconds`. The task goes on either way.
+    private typealias Built=(items:[PlayItem],start:Int?)
+    private final class Once { var done=false;func claim()->Bool { defer { done=true };return !done } }
+    private static func wait(_ task:Task<Built,Never>,seconds:Double) async -> Built? {
+        let once=Once()
+        return await withCheckedContinuation { (continuation:CheckedContinuation<Built?,Never>) in
+            Task { @MainActor in let value=await task.value;if once.claim() { continuation.resume(returning:value) } }
+            Task { @MainActor in try? await Task.sleep(nanoseconds:UInt64(seconds*1_000_000_000));if once.claim() { continuation.resume(returning:nil) } }
+        }
+    }
+    /// The file the window will most likely show first: the first file chosen (not a folder).
+    private static func firstFile(_ urls:[URL])->URL? {
+        guard let first=urls.first,(try? first.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) != true else { return nil }
+        return first
     }
     /// Builds the playlist in the background. One file opens with the other media in its folder.
     nonisolated static func items(for urls:[URL]) async -> (items:[PlayItem],start:Int?) {
@@ -173,29 +281,35 @@ final class RecentItems:NSDocumentController {
             return (MediaPlaylist.items(from:urls),nil)
         }.value
     }
-    private func present(items:[PlayItem],start:Int?,urls:[URL],remember:Bool) {
-        guard !items.isEmpty else {
-            let alert=NSAlert();alert.messageText="There are no photos, videos or music to play here."
-            alert.informativeText=urls.map(\.lastPathComponent).prefix(3).joined(separator:", ");alert.runModal()
-            if windows.isEmpty && opening == 0 { NSApp.terminate(nil) }
-            return
+    private func nothingToPlay(_ urls:[URL]) {
+        let alert=NSAlert();alert.messageText="There are no photos, videos or music to play here."
+        alert.informativeText=urls.map(\.lastPathComponent).prefix(3).joined(separator:", ");alert.runModal()
+        if windows.isEmpty && opening == 0 { NSApp.terminate(nil) }
+    }
+    /// Where a new window goes, with the picture's shape. It steps down and right from the last window,
+    /// so it does not hide it exactly; the first one is in the middle of the screen. It stays on the screen.
+    private func place(_ pixels:CGSize?)->NSRect {
+        let last=windows.last(where:{ $0.isVisible })
+        guard let screen=last?.screen ?? NSScreen.main else { return NSRect(x:0,y:0,width:1100,height:760) }
+        let visible=screen.visibleFrame.insetBy(dx:16,dy:16)
+        let size=Opening.size(for:pixels,in:visible,minimum:PlayerWindow.minimumSize)
+        var frame=NSRect(x:visible.midX-size.width/2,y:visible.midY-size.height/2,width:size.width,height:size.height)
+        if let last {
+            let topLeft=NSPoint(x:last.frame.minX+28,y:last.frame.maxY-28)
+            frame.origin=NSPoint(x:topLeft.x,y:topLeft.y-size.height)
         }
-        if remember { for url in urls.prefix(10) { NSDocumentController.shared.noteNewRecentDocumentURL(url) } }
-        let window=PlayerWindow(model:PlayerModel(items:items,start:start))
+        frame.origin.x=min(max(frame.minX,visible.minX),visible.maxX-frame.width)
+        frame.origin.y=min(max(frame.minY,visible.minY),visible.maxY-frame.height)
+        return frame.integral
+    }
+    @discardableResult private func present(_ model:PlayerModel,frame:NSRect,look:Opening?)->PlayerWindow {
+        let window=PlayerWindow(model:model,frame:frame)
         windows.append(window)
         window.onClose={ [weak self,weak window] in self?.windows.removeAll { $0 === window } }
-        // A new window steps down and right from the last one, so it does not hide it exactly.
-        if let last=windows.dropLast().last(where:{ $0.isVisible }) { window.setFrameTopLeftPoint(window.cascadeTopLeft(from:NSPoint(x:last.frame.minX,y:last.frame.maxY))) }
-        else { window.center() }
-        fit(window)
+        if let look { window.animationBehavior = .none;look.attach(window) }
         window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
-    }
-    private func fit(_ window:NSWindow) {
-        guard let visible=(window.screen ?? NSScreen.main)?.visibleFrame.insetBy(dx:16,dy:16) else { return }
-        var frame=window.frame
-        frame.size.width=min(frame.width,visible.width);frame.size.height=min(frame.height,visible.height)
-        frame.origin.x=min(max(frame.minX,visible.minX),visible.maxX-frame.width);frame.origin.y=min(max(frame.minY,visible.minY),visible.maxY-frame.height)
-        window.setFrame(frame,display:false)
+        OpenTiming.mark("window")
+        return window
     }
 
     // MARK: Menu actions
@@ -253,6 +367,7 @@ final class RecentItems:NSDocumentController {
 }
 
 MainActor.assumeIsolated {
+    OpenTiming.mark("main")
     let application=NSApplication.shared
     let delegate=AppDelegate()
     application.delegate=delegate
