@@ -301,7 +301,7 @@ private final class CachedPicture {
         }
         return result
     }
-    /// Stores details read for one file, such as for Get Info while the list is closed.
+    /// Stores details read for one file, such as for Metadata while the list is closed.
     func storeInfo(_ info:ItemInfo,for url:URL) { self.info[url]=info }
 
     func togglePlay() {

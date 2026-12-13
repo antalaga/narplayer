@@ -43,7 +43,7 @@ import AppKit
         menu.addItem(item("Add to List…",#selector(AppDelegate.addToList),"o",[.command,.shift]))
         menu.addItem(.separator())
         menu.addItem(item("Show in Finder",#selector(PlayerWindow.showInFinder(_:)),"r",[.command,.shift]))
-        menu.addItem(item("Get Info",#selector(PlayerWindow.showInfo(_:)),"i"))
+        menu.addItem(item("Metadata",#selector(PlayerWindow.showInfo(_:)),"i"))
         menu.addItem(item("Move to Trash",#selector(PlayerWindow.moveToTrash(_:)),"\u{8}"))
         menu.addItem(.separator())
         menu.addItem(item("Close",#selector(NSWindow.performClose(_:)),"w"))
