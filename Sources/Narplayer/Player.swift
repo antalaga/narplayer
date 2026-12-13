@@ -662,7 +662,8 @@ struct MediaPlayerView:View {
         HStack(spacing:0) {
             if model.listShown { playlist.frame(width:listWidth).transition(.move(edge:.leading)) }
             ZStack {
-                Color.black
+                // Clear: the window's own colour shows around the picture.
+                Color.clear
                 content.contentShape(Rectangle())
                     .background(GeometryReader { proxy in Color.clear.onAppear { model.stageFrame=proxy.frame(in:.global) }.onChange(of:proxy.frame(in:.global)) { model.stageFrame=$0 } })
                     .onTapGesture(count:2) { NSApp.keyWindow?.toggleFullScreen(nil) }
@@ -674,10 +675,11 @@ struct MediaPlayerView:View {
                     }.onEnded { _ in dragSoFar = .zero },including:model.zoom.scale>1 ? .all:.subviews)
                 if model.preparing { DelayedSpinner() }
                 if let failure=model.failure {
-                    VStack(spacing:8) { Image(systemName:"exclamationmark.triangle").font(.system(size:30));Text(verbatim:failure).font(.system(size:13)) }.foregroundStyle(.white.opacity(0.8))
+                    VStack(spacing:8) { Image(systemName:"exclamationmark.triangle").font(.system(size:30));Text(verbatim:failure).font(.system(size:13)) }
+                        .foregroundStyle(.secondary)
                 }
                 if let note=model.jumpNote {
-                    Text(verbatim:note).font(.system(size:22,weight:.semibold,design:.rounded)).foregroundStyle(.white)
+                    Text(verbatim:note).font(.system(size:22,weight:.semibold,design:.rounded)).foregroundStyle(.primary)
                         .padding(.horizontal,18).padding(.vertical,10).background(.ultraThinMaterial,in:Capsule())
                 }
                 if model.item?.kind == .audio {
@@ -685,7 +687,7 @@ struct MediaPlayerView:View {
                         viewArrow("chevron.left",help:"Previous view") { model.previousVisual() }
                         Spacer()
                         viewArrow("chevron.right",help:"Next view") { model.nextVisual() }
-                    }.padding(.horizontal,22).padding(.bottom,40)
+                    }.padding(.horizontal,22).padding(.bottom,40).environment(\.colorScheme,.dark)
                         .opacity(arrowsShown ? 1:0).allowsHitTesting(arrowsShown)
                 }
                 VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
@@ -696,13 +698,11 @@ struct MediaPlayerView:View {
                 updateBar()
             }
         }
-        .background(Color.black.ignoresSafeArea())
         .background(GeometryReader { proxy in
             Color.clear
                 .onAppear { windowWidth=proxy.size.width;clampListWidth() }
                 .onChange(of:proxy.size.width) { width in windowWidth=width;clampListWidth() }
         })
-        .environment(\.colorScheme,.dark)
         .animation(.easeOut(duration:0.18),value:model.listShown)
         .background(PlayerKeys(onKey:{ handle($0) },onZoomEvent:{ event,anchor in zoomEvent(event,anchor:anchor) },onScroll:{ step in
             guard !pointerInList else { return false }
@@ -735,11 +735,12 @@ struct MediaPlayerView:View {
             } else { Color.clear }
         case .audio?:
             ZStack {
-                AudioVisual(model:model,clock:model.clock)
+                Color.black
+                AudioVisual(model:model,clock:model.clock).environment(\.colorScheme,.dark)
                 if let player=model.player { VideoLayerView(player:player,onTime:{ if model.player === player { model.clock.time=$0 } },onPlayback:{ if model.player === player { model.clock.playing=$0 } }).frame(width:1,height:1).opacity(0).id(ObjectIdentifier(player)) }
             }
         case nil:
-            Text("No photos, videos or music here.").foregroundStyle(.white.opacity(0.7))
+            Text("No photos, videos or music here.").foregroundStyle(.secondary)
         }
     }
     var controls:some View {
@@ -758,7 +759,7 @@ struct MediaPlayerView:View {
             HStack(spacing:0) {
                 HStack(spacing:6) {
                     toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
-                    Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.85)).padding(.leading,4)
+                    Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(.primary.opacity(0.85)).padding(.leading,4)
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 HStack(spacing:10) {
                     Button { model.previous() } label:{ Image(systemName:"backward.fill").font(.system(size:18)).frame(width:42,height:34) }
@@ -775,9 +776,8 @@ struct MediaPlayerView:View {
             }.buttonStyle(PlayerButtonStyle())
         }
         .padding(.horizontal,12).padding(.top,10).padding(.bottom,6)
-        .background(Material.ultraThin.opacity(0.5),in:RoundedRectangle(cornerRadius:18,style:.continuous))
-        .background(Color.black.opacity(0.1),in:RoundedRectangle(cornerRadius:18,style:.continuous))
-        .overlay(RoundedRectangle(cornerRadius:18,style:.continuous).strokeBorder(Color.white.opacity(0.12),lineWidth:0.5))
+        .background(Material.thin,in:RoundedRectangle(cornerRadius:18,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:18,style:.continuous).strokeBorder(Color.primary.opacity(0.12),lineWidth:0.5))
         .shadow(color:.black.opacity(0.25),radius:14,y:4)
         .onHover { overControls=$0;updateBar() }
         .frame(maxWidth:680)
@@ -788,12 +788,12 @@ struct MediaPlayerView:View {
         VStack(alignment:.leading,spacing:0) {
             VStack(spacing:10) {
                 HStack(spacing:6) {
-                    Image(systemName:"magnifyingglass").font(.system(size:12)).foregroundStyle(.white.opacity(0.55))
+                    Image(systemName:"magnifyingglass").font(.system(size:12)).foregroundStyle(.secondary)
                     TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13)).focused($searchFocused)
                     if !model.search.isEmpty {
-                        Button { model.search="" } label:{ Image(systemName:"xmark.circle.fill").foregroundStyle(.white.opacity(0.55)) }.buttonStyle(.plain).help("Clear the search")
+                        Button { model.search="" } label:{ Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain).help("Clear the search")
                     }
-                }.padding(.horizontal,10).padding(.vertical,7).background(Color.white.opacity(0.09),in:RoundedRectangle(cornerRadius:8,style:.continuous))
+                }.padding(.horizontal,10).padding(.vertical,7).background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8,style:.continuous))
                     .frame(maxWidth:.infinity)
                     .modifier(TrailingButton(symbol:"xmark",help:"Close the list") { model.listShown=false })
                 // Only the kinds that are in the selection; nothing to choose when there is one kind.
@@ -803,9 +803,9 @@ struct MediaPlayerView:View {
                     }.pickerStyle(.segmented).labelsHidden()
                 }
             }.padding(12)
-            Divider().overlay(Color.white.opacity(0.1))
+            Divider()
             if model.listed.isEmpty {
-                Text("Nothing found").font(.system(size:12)).foregroundStyle(.white.opacity(0.5)).frame(maxWidth:.infinity).padding(.top,24)
+                Text("Nothing found").font(.system(size:12)).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.top,24)
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -819,8 +819,9 @@ struct MediaPlayerView:View {
                     .onChange(of:model.navigator.current) { current in if let current { withAnimation { proxy.scrollTo(current,anchor:.center) } } }
             }
         }
-        .foregroundStyle(.white)
-        .background(Color(white:0.09))
+        .foregroundStyle(.primary)
+        // The list has the system's sidebar look, light or dark as set in System Settings.
+        .background(Material.bar)
         .overlay(alignment:.trailing) { resizeHandle }
         .onHover { pointerInList=$0 }
         // Files dropped on the list join it at the end.
@@ -833,7 +834,7 @@ struct MediaPlayerView:View {
     }
     /// A thin strip on the list's edge: drag it to make the list wider or narrower.
     var resizeHandle:some View {
-        Rectangle().fill(Color.white.opacity(resizing ? 0.25:0.001)).frame(width:6)
+        Rectangle().fill(Color.primary.opacity(resizing ? 0.25:0.001)).frame(width:6)
             .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
             .gesture(DragGesture(minimumDistance:1,coordinateSpace:.global)
                 .onChanged { drag in
@@ -886,7 +887,7 @@ struct MediaPlayerView:View {
                         .frame(width:24,height:130).accessibilityLabel("Volume")
                     Button { model.muted.toggle() } label:{ Image(systemName:model.muted ? "speaker.slash.fill":"speaker.fill").frame(width:24,height:20) }
                         .buttonStyle(.plain).help(model.muted ? "Sound on":"Mute")
-                }.padding(.vertical,12).padding(.horizontal,10).environment(\.colorScheme,.dark)
+                }.padding(.vertical,12).padding(.horizontal,10)
             }
     }
     var speakerSymbol:String {
@@ -900,8 +901,8 @@ struct MediaPlayerView:View {
     /// A soft round arrow at the side of a song view.
     func viewArrow(_ symbol:String,help:String,action:@escaping ()->Void)->some View {
         Button { action();showArrows() } label:{
-            Image(systemName:symbol).font(.system(size:20,weight:.light)).foregroundStyle(.white.opacity(0.75))
-                .frame(width:46,height:46).background(Color.white.opacity(0.08),in:Circle())
+            Image(systemName:symbol).font(.system(size:20,weight:.light)).foregroundStyle(.primary.opacity(0.75))
+                .frame(width:46,height:46).background(Color.primary.opacity(0.08),in:Circle())
                 .contentShape(Circle())
         }.buttonStyle(.plain).help(help).accessibilityLabel(help)
             .onHover { inside in overArrow=inside;if !inside { showArrows() } }
@@ -993,7 +994,7 @@ struct PlaybackTimeRow:View {
             Text(verbatim:clockText(clock.time)).frame(minWidth:40,alignment:.trailing)
             Slider(value:Binding(get:{ min(clock.time,duration) },set:seek),in:0...max(0.1,duration)).controlSize(.regular)
             Text(verbatim:clockText(duration)).frame(minWidth:40,alignment:.leading)
-        }.font(.system(size:12,weight:.semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.8)).frame(height:22).padding(.horizontal,6)
+        }.font(.system(size:12,weight:.semibold).monospacedDigit()).foregroundStyle(.primary.opacity(0.8)).frame(height:22).padding(.horizontal,6)
     }
     func clockText(_ seconds:Double)->String {
         let s=Int(max(0,seconds))
@@ -1027,9 +1028,9 @@ struct PlaylistThumbnail:View {
     }()
     var body:some View {
         ZStack {
-            Color.white.opacity(0.08)
+            Color.primary.opacity(0.08)
             if let thumbnail { Image(nsImage:thumbnail).resizable().scaledToFill().allowsHitTesting(false) }
-            else { Image(systemName:kind == .photo ? "photo":kind == .video ? "film":"music.note").font(.system(size:12)).foregroundStyle(.white.opacity(0.6)) }
+            else { Image(systemName:kind == .photo ? "photo":kind == .video ? "film":"music.note").font(.system(size:12)).foregroundStyle(.secondary) }
         }.clipped().task(id:url) {
             if let cached=Self.cache.object(forKey:url as NSURL) {
                 if !Task.isCancelled { thumbnail=cached }
@@ -1050,7 +1051,7 @@ struct PlaylistThumbnail:View {
 struct DelayedSpinner:View {
     @State private var shown=false
     var body:some View {
-        ProgressView().controlSize(.large).tint(.white).opacity(shown ? 1:0)
+        ProgressView().controlSize(.large).opacity(shown ? 1:0)
             .task {
                 try? await Task.sleep(nanoseconds:250_000_000)
                 guard !Task.isCancelled else { return }
@@ -1294,8 +1295,8 @@ struct TrailingButton:ViewModifier {
         HStack(spacing:8) {
             content
             Button(action:action) {
-                Image(systemName:symbol).font(.system(size:12,weight:.semibold)).frame(width:28,height:28).foregroundStyle(.white.opacity(0.75))
-                    .background(Color.white.opacity(0.09),in:Circle())
+                Image(systemName:symbol).font(.system(size:12,weight:.semibold)).frame(width:28,height:28).foregroundStyle(.primary.opacity(0.75))
+                    .background(Color.primary.opacity(0.07),in:Circle())
             }.buttonStyle(.plain).help(help).accessibilityLabel(help)
         }
     }
@@ -1321,13 +1322,13 @@ struct PlaylistRow:View {
                 Text(verbatim:model.title(index)).font(.system(size:12,weight:current ? .semibold:.regular)).lineLimit(1)
                 Spacer(minLength:0)
                 if hovering {
-                    Button { model.remove([index]) } label:{ Image(systemName:"xmark").font(.system(size:10,weight:.bold)).frame(width:20,height:20).foregroundStyle(.white.opacity(0.7)) }
+                    Button { model.remove([index]) } label:{ Image(systemName:"xmark").font(.system(size:10,weight:.bold)).frame(width:20,height:20).foregroundStyle(.secondary) }
                         .buttonStyle(.plain).help("Remove from the list (the file stays)")
                 } else if current {
                     Image(systemName:entry.kind == .photo ? "eye.fill":"speaker.wave.2.fill").font(.system(size:10)).foregroundStyle(Color.narplayer)
                 }
             }.padding(.horizontal,10).padding(.vertical,5)
-                .background(current ? Color.white.opacity(0.12):hovering ? Color.white.opacity(0.05):Color.clear,in:RoundedRectangle(cornerRadius:8))
+                .background(current ? Color.primary.opacity(0.1):hovering ? Color.primary.opacity(0.05):Color.clear,in:RoundedRectangle(cornerRadius:8))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
             .help(helpText)
@@ -1373,8 +1374,8 @@ struct PlayerButtonStyle:ButtonStyle {
         @Environment(\.isEnabled) private var enabled
         var body:some View {
             configuration.label
-                .foregroundStyle(on ? Color.narplayer:Color.white.opacity(enabled ? 0.92:0.3))
-                .background(Circle().fill(Color.white.opacity(configuration.isPressed ? 0.22:hovering && enabled ? 0.13:on ? 0.1:0)).padding(2))
+                .foregroundStyle(on ? Color.narplayer:Color.primary.opacity(enabled ? 0.92:0.3))
+                .background(Circle().fill(Color.primary.opacity(configuration.isPressed ? 0.18:hovering && enabled ? 0.1:on ? 0.08:0)).padding(2))
                 .contentShape(Rectangle())
                 .scaleEffect(configuration.isPressed ? 0.92:1)
                 .animation(.easeOut(duration:0.12),value:hovering)

@@ -34,7 +34,7 @@ struct VideoLayerView:NSViewRepresentable {
         }
         override init(frame:NSRect) {
             super.init(frame:frame)
-            wantsLayer=true;layer=CALayer();layer?.backgroundColor=NSColor.black.cgColor;layer?.masksToBounds=true
+            wantsLayer=true;layer=CALayer();layer?.masksToBounds=true
             playerLayer.videoGravity = .resizeAspect;layer?.addSublayer(playerLayer)
         }
         required init?(coder:NSCoder) { fatalError() }

@@ -23,6 +23,20 @@ import NarplayerCore
         }
         log.append("start  "+(await state()))
         log.append("open   "+OpenTiming.summary)
+        // The frame: the window, the stage under the strip, and a picture of the whole window with its colour.
+        if let window=NSApp.windows.first(where:{ $0 is PlayerWindow }) {
+            let size={ (s:CGSize) in "\(Int(s.width))x\(Int(s.height))" }
+            log.append("frame  window=\(size(window.frame.size)) stage=\(size(model.stageFrame.size)) strip=\(Int(PlayerWindow.stripHeight)) look=\(window.effectiveAppearance.name.rawValue)")
+            if let view=window.contentView?.superview,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("frame.png"))
+            }
+            // The same with the playlist open.
+            model.listShown=true;await sleep(0.6)
+            if let view=window.contentView?.superview,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("list.png"))
+            }
+            model.listShown=false;await sleep(0.4)
+        }
         for _ in 0..<3 { model.next();log.append("→      "+(await state())) }
         model.previous();log.append("←      "+(await state()))
         model.shuffle=true;model.next();log.append("shuffle→ "+(await state()))

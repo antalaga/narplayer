@@ -185,14 +185,14 @@ import NarplayerCore
     }
 
     /// The window's size for a picture: the picture's shape, as large as fits in 1280 × 900 points
-    /// and on the screen. Songs and unknown files get the standard 1100 × 760.
-    static func size(for pixels:CGSize?,in visible:NSRect,minimum:NSSize)->NSSize {
-        let room=NSSize(width:min(visible.width,1280),height:min(visible.height,900))
+    /// and on the screen, plus the strip of `top` points above it. Songs and unknown files get the standard 1100 × 760.
+    static func size(for pixels:CGSize?,in visible:NSRect,minimum:NSSize,top:CGFloat=0)->NSSize {
+        let room=NSSize(width:min(visible.width,1280),height:min(visible.height,900)-top)
         guard let pixels,pixels.width>0,pixels.height>0 else {
             return NSSize(width:min(1100,visible.width),height:min(760,visible.height))
         }
         let scale=min(room.width/pixels.width,room.height/pixels.height)
-        let size=NSSize(width:(pixels.width*scale).rounded(),height:(pixels.height*scale).rounded())
+        let size=NSSize(width:(pixels.width*scale).rounded(),height:(pixels.height*scale).rounded()+top)
         return NSSize(width:min(visible.width,max(minimum.width,size.width)),height:min(visible.height,max(minimum.height,size.height)))
     }
 }
@@ -205,8 +205,11 @@ import NarplayerCore
     private let picture=CALayer()
     private let start:CGRect
     private let target:CGRect
+    /// The part of the height that the picture has; the strip above it has the rest.
+    private let below:CGFloat
     private(set) var finished=false
     var onFinish:()->Void={}
+    private static func room(in size:CGSize,below:CGFloat)->CGRect { CGRect(x:0,y:0,width:size.width,height:size.height*below) }
     nonisolated static let duration=0.26
 
     init(image:CGImage,to frame:NSRect) {
@@ -233,11 +236,15 @@ import NarplayerCore
         let radius:CGFloat=ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 ? 16:10
         let backing=screen?.backingScaleFactor ?? 2
         CATransaction.begin();CATransaction.setDisableActions(true)
-        holder.frame=start;holder.backgroundColor=NSColor.black.cgColor;holder.cornerRadius=radius
+        holder.frame=start;holder.backgroundColor=PlayerWindow.stageColour().cgColor;holder.cornerRadius=radius
         holder.shadowColor=NSColor.black.cgColor;holder.shadowOpacity=0.4;holder.shadowRadius=18;holder.shadowOffset=CGSize(width:0,height:-8)
         holder.opacity=0
-        picture.frame=CGRect(origin:.zero,size:start.size);picture.contents=image;picture.contentsGravity = .resizeAspect
+        // The picture sits under the strip, as in the window.
+        below=frame.height>0 ? max(0,1-PlayerWindow.stripHeight/frame.height):1
+        picture.frame=Self.room(in:start.size,below:below);picture.contents=image;picture.contentsGravity = .resizeAspect
         picture.cornerRadius=radius;picture.masksToBounds=true;picture.contentsScale=backing
+        // Only the lower corners are round: the upper ones meet the strip.
+        if below<1 { picture.maskedCorners=[.layerMinXMinYCorner,.layerMaxXMinYCorner] }
         holder.addSublayer(picture);view.layer?.addSublayer(holder)
         CATransaction.commit()
     }
@@ -260,11 +267,12 @@ import NarplayerCore
         let inner=CGRect(origin:.zero,size:target.size)
         animate(holder,"bounds",from:NSValue(rect:CGRect(origin:.zero,size:start.size)),to:NSValue(rect:inner))
         animate(holder,"position",from:NSValue(point:CGPoint(x:start.midX,y:start.midY)),to:NSValue(point:CGPoint(x:target.midX,y:target.midY)))
-        animate(picture,"bounds",from:NSValue(rect:CGRect(origin:.zero,size:start.size)),to:NSValue(rect:inner))
-        animate(picture,"position",from:NSValue(point:CGPoint(x:start.width/2,y:start.height/2)),to:NSValue(point:CGPoint(x:target.width/2,y:target.height/2)))
+        let from=Self.room(in:start.size,below:below),to=Self.room(in:target.size,below:below)
+        animate(picture,"bounds",from:NSValue(rect:CGRect(origin:.zero,size:from.size)),to:NSValue(rect:CGRect(origin:.zero,size:to.size)))
+        animate(picture,"position",from:NSValue(point:CGPoint(x:from.midX,y:from.midY)),to:NSValue(point:CGPoint(x:to.midX,y:to.midY)))
         animate(holder,"opacity",from:0,to:1,duration:Self.duration*0.45)
         CATransaction.setDisableActions(true)
-        holder.frame=target;picture.frame=inner;holder.opacity=1
+        holder.frame=target;picture.frame=to;holder.opacity=1
         CATransaction.commit()
     }
     /// The sharp picture takes the place of the small one, with a short cross-fade.

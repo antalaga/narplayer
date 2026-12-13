@@ -19,7 +19,9 @@ final class PlayerWindow:NSWindow {
         self.model=model
         super.init(contentRect:frame,styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         titleVisibility = .hidden;titlebarAppearsTransparent=true;isReleasedWhenClosed=false
-        appearance=NSAppearance(named:.darkAqua);backgroundColor = .black
+        // The window follows the system's look (light or dark, as in System Settings): the frame around
+        // the picture, the playlist and the controls.
+        backgroundColor = .windowBackgroundColor
         collectionBehavior.insert(.fullScreenPrimary);contentMinSize=Self.minimumSize
         model.plannedSize=frame.size
         let hosting=NSHostingView(rootView:MediaPlayerView(model:model).tint(Color.narplayer));hosting.sizingOptions=[]
@@ -30,8 +32,32 @@ final class PlayerWindow:NSWindow {
         }
         acceptsMouseMovedEvents=true
         setButtons(false,animated:false)
+        // In full screen the window is black and dark, as in Quick Look and Photos.
+        for name in [NSWindow.didEnterFullScreenNotification,NSWindow.didExitFullScreenNotification] {
+            stageWatches.append(NotificationCenter.default.addObserver(forName:name,object:self,queue:.main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateStage() }
+            })
+        }
+        updateStage()
     }
-    override func close() { buttonsTask?.cancel();model.close();super.close();onClose();onClose={} }
+    /// The height of the strip under the hidden title bar, above the picture.
+    static let stripHeight:CGFloat={
+        let content=NSRect(x:0,y:0,width:400,height:400)
+        return NSWindow.frameRect(forContentRect:content,styleMask:[.titled]).height-content.height
+    }()
+    /// The system's window colour, for the frame around the picture and for the opening zoom.
+    static func stageColour(for appearance:NSAppearance=NSApp.effectiveAppearance)->NSColor {
+        var colour=NSColor.black
+        appearance.performAsCurrentDrawingAppearance { colour=NSColor(cgColor:NSColor.windowBackgroundColor.cgColor) ?? .black }
+        return colour
+    }
+    private var stageWatches:[NSObjectProtocol]=[]
+    private func updateStage() {
+        let full=styleMask.contains(.fullScreen)
+        backgroundColor=full ? .black:.windowBackgroundColor
+        appearance=full ? NSAppearance(named:.darkAqua):nil
+    }
+    override func close() { buttonsTask?.cancel();stageWatches.forEach { NotificationCenter.default.removeObserver($0) };stageWatches=[];model.close();super.close();onClose();onClose={} }
 
     // MARK: Almost frameless
 
@@ -292,7 +318,7 @@ final class RecentItems:NSDocumentController {
         let last=windows.last(where:{ $0.isVisible })
         guard let screen=last?.screen ?? NSScreen.main else { return NSRect(x:0,y:0,width:1100,height:760) }
         let visible=screen.visibleFrame.insetBy(dx:16,dy:16)
-        let size=Opening.size(for:pixels,in:visible,minimum:PlayerWindow.minimumSize)
+        let size=Opening.size(for:pixels,in:visible,minimum:PlayerWindow.minimumSize,top:PlayerWindow.stripHeight)
         var frame=NSRect(x:visible.midX-size.width/2,y:visible.midY-size.height/2,width:size.width,height:size.height)
         if let last {
             let topLeft=NSPoint(x:last.frame.minX+28,y:last.frame.maxY-28)
