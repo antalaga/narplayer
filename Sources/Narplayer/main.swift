@@ -32,13 +32,6 @@ final class PlayerWindow:NSWindow {
         }
         acceptsMouseMovedEvents=true
         setButtons(false,animated:false)
-        // In full screen the window is black and dark, as in Quick Look and Photos.
-        for name in [NSWindow.didEnterFullScreenNotification,NSWindow.didExitFullScreenNotification] {
-            stageWatches.append(NotificationCenter.default.addObserver(forName:name,object:self,queue:.main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateStage() }
-            })
-        }
-        updateStage()
     }
     /// The height of the strip under the hidden title bar, above the picture.
     static let stripHeight:CGFloat={
@@ -51,13 +44,7 @@ final class PlayerWindow:NSWindow {
         appearance.performAsCurrentDrawingAppearance { colour=NSColor(cgColor:NSColor.windowBackgroundColor.cgColor) ?? .black }
         return colour
     }
-    private var stageWatches:[NSObjectProtocol]=[]
-    private func updateStage() {
-        let full=styleMask.contains(.fullScreen)
-        backgroundColor=full ? .black:.windowBackgroundColor
-        appearance=full ? NSAppearance(named:.darkAqua):nil
-    }
-    override func close() { buttonsTask?.cancel();stageWatches.forEach { NotificationCenter.default.removeObserver($0) };stageWatches=[];model.close();super.close();onClose();onClose={} }
+    override func close() { buttonsTask?.cancel();model.close();super.close();onClose();onClose={} }
 
     // MARK: Almost frameless
 
