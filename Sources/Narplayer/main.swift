@@ -32,7 +32,15 @@ final class PlayerWindow:NSWindow {
         }
         acceptsMouseMovedEvents=true
         setButtons(false,animated:false)
+        // The model knows when the window is in full screen, for the glow around the picture.
+        let changes:[(Notification.Name,Bool)]=[(NSWindow.willEnterFullScreenNotification,true),(NSWindow.didExitFullScreenNotification,false),(NSWindow.didEnterFullScreenNotification,true)]
+        for (name,full) in changes {
+            fullScreenWatches.append(NotificationCenter.default.addObserver(forName:name,object:self,queue:.main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.model.fullScreen=full }
+            })
+        }
     }
+    private var fullScreenWatches:[NSObjectProtocol]=[]
     /// The height of the strip under the hidden title bar, above the picture.
     static let stripHeight:CGFloat={
         let content=NSRect(x:0,y:0,width:400,height:400)
@@ -44,7 +52,7 @@ final class PlayerWindow:NSWindow {
         appearance.performAsCurrentDrawingAppearance { colour=NSColor(cgColor:NSColor.windowBackgroundColor.cgColor) ?? .black }
         return colour
     }
-    override func close() { buttonsTask?.cancel();model.close();super.close();onClose();onClose={} }
+    override func close() { buttonsTask?.cancel();fullScreenWatches.forEach { NotificationCenter.default.removeObserver($0) };fullScreenWatches=[];model.close();super.close();onClose();onClose={} }
 
     // MARK: Almost frameless
 

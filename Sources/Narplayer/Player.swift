@@ -49,6 +49,8 @@ private final class CachedPicture {
     var stageFrame=CGRect.zero
     /// The window's size when it opens. The first photo is decoded for it before the stage is laid out.
     var plannedSize=CGSize.zero
+    /// True while the window is in full screen (or going into it). The room around the picture then glows with its colours.
+    @Published var fullScreen=false
     /// The first frame of the video the window opened with. It shows until the video has a frame of its own.
     @Published private(set) var poster:(url:URL,image:NSImage)?
     /// Sound level from 0 to 2 (200 %), and mute. Past 100 % the sound is boosted (see VolumeBoost).
@@ -662,8 +664,12 @@ struct MediaPlayerView:View {
         HStack(spacing:0) {
             if model.listShown { playlist.frame(width:listWidth).transition(.move(edge:.leading)) }
             ZStack {
-                // Clear: the window's own colour shows around the picture.
+                // Clear: the window's own colour shows around the picture. In full screen, the picture's glow.
                 Color.clear
+                if model.fullScreen,model.item?.kind == .photo || model.item?.kind == .video,
+                   !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+                    AmbientBackground(model:model).transition(.opacity)
+                }
                 content.contentShape(Rectangle())
                     .background(GeometryReader { proxy in Color.clear.onAppear { model.stageFrame=proxy.frame(in:.global) }.onChange(of:proxy.frame(in:.global)) { model.stageFrame=$0 } })
                     .onTapGesture(count:2) { NSApp.keyWindow?.toggleFullScreen(nil) }
