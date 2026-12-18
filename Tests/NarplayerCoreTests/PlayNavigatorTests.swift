@@ -102,4 +102,53 @@ final class PlayNavigatorTests:XCTestCase {
         XCTAssertTrue(empty.remove([0]))
         XCTAssertNil(empty.item)
     }
+    func testRemovalKeepsCurrentVisitAcrossShuffleRounds() {
+        var n=PlayNavigator(items:Array(items.prefix(4)),shuffle:true,random:{ _ in 0 })
+        // Visits 1, 2, 3, 4, 1, 2. Go back to the second visit to 1.
+        for _ in 0..<5 { XCTAssertTrue(n.next()) }
+        XCTAssertTrue(n.previous())
+        XCTAssertEqual(n.item,items[0])
+        XCTAssertFalse(n.remove([2]))
+        XCTAssertTrue(n.previous())
+        XCTAssertEqual(n.item,items[3])
+        XCTAssertTrue(n.next())
+        XCTAssertEqual(n.item,items[0])
+        XCTAssertTrue(n.next())
+        XCTAssertEqual(n.item,items[1])
+    }
+    func testRemovalShiftsBothSidesOfShuffleHistory() {
+        var n=PlayNavigator(items:items,shuffle:true,random:{ _ in 0 })
+        for _ in 0..<6 { n.next() }
+        for _ in 0..<3 { n.previous() }
+        XCTAssertFalse(n.remove([0,2,4,6]))
+        XCTAssertEqual(n.item,items[3])
+        n.previous();XCTAssertEqual(n.item,items[1])
+        n.next();n.next();XCTAssertEqual(n.item,items[5])
+        n.next();XCTAssertEqual(n.item,items[7])
+    }
+    func testRemovingCurrentSongKeepsTheShuffleRound() {
+        var n=PlayNavigator(items:items,shuffle:true,random:{ _ in 0 })
+        n.next();n.next()
+        XCTAssertTrue(n.remove([2]))
+        XCTAssertEqual(n.item,items[3])
+        XCTAssertTrue(n.previous())
+        XCTAssertEqual(n.item,items[1])
+        n.next();n.next()
+        XCTAssertEqual(n.item,items[4])
+    }
+    func testVisibleRowsFollowFilteredEdits() {
+        var n=PlayNavigator(items:Array(items.prefix(4)),filter:.audio)
+        XCTAssertEqual(n.visible,[2])
+        n.append(Array(items.suffix(4)))
+        XCTAssertEqual(n.visible,[2,5,7])
+        n.remove([0,5])
+        XCTAssertEqual(n.visible,[1,5])
+        n.next()
+        XCTAssertEqual(n.place.index,2)
+        n.remove([1,5])
+        XCTAssertEqual(n.filter,.all)
+        XCTAssertEqual(n.visible,[0,1,2,3])
+        n.setFilter(.videos)
+        XCTAssertEqual(n.visible,[1,2])
+    }
 }

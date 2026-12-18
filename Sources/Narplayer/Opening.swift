@@ -9,6 +9,8 @@ import NarplayerCore
 @MainActor final class Opening {
     let url:URL
     let kind:PlayItem.Kind
+    /// Share track loading between window sizing, the poster and playback.
+    let asset:AVURLAsset?
     /// The window's frame, shaped like the picture. Known after `placed()`.
     private(set) var frame:NSRect?
     /// The photo, decoded in the background for the window's size. The model takes this work over.
@@ -30,15 +32,22 @@ import NarplayerCore
     init?(_ url:URL,place:@escaping @MainActor (CGSize?)->NSRect) {
         guard let kind=PlayItem.Kind.detect(url),kind != .audio else { return nil }
         self.url=url;self.kind=kind
-        if kind == .video {
+        let asset=kind == .video ? AVURLAsset(url:url):nil
+        self.asset=asset
+        if let asset {
             let screen=NSScreen.main
             let longest=min(2560,max(screen?.frame.width ?? 1920,screen?.frame.height ?? 1080)*(screen?.backingScaleFactor ?? 2))
-            stillWork=Task.detached(priority:.userInitiated) { await Self.firstFrame(url,longest:longest) }
+            stillWork=Task.detached(priority:.userInitiated) { await Self.firstFrame(asset,longest:longest) }
         }
         let shaping=Task { [weak self] in
             guard let self else { return }
-            let size=await Self.shape(url,kind:kind)
+            let size=await Self.shape(url,kind:kind,asset:asset)
             self.frame=place(size)
+            if kind == .photo,let frame=self.frame,!self.ended {
+                let pixel=PlayerModel.pictureBasePixel(stage:CGRect(origin:.zero,size:frame.size))
+                self.maxPixel=pixel
+                self.picture=Task.detached(priority:.userInitiated) { PictureBox(image:PlayerModel.picture(url,maxPixel:pixel)) }
+            }
         }
         self.shaping=shaping
         Task { [weak self] in
@@ -46,18 +55,26 @@ import NarplayerCore
             await self?.prepare()
         }
     }
-    /// Waits until the window's frame is known (a few milliseconds: only the file's header is read).
-    func placed() async -> NSRect? { await shaping?.value;return frame }
+    private var photoHeadStart:Task<Void,Never>?
+    func placed() async -> NSRect? {
+        await shaping?.value
+        // Building the first SwiftUI view occupies the main thread. Let a quick photo start
+        // animating before that work. Slow images get a window after at most 40 ms extra.
+        if kind == .photo,zoom == nil,!noPicture,!ended {
+            let delay=Task<Void,Never> { try? await Task.sleep(nanoseconds:40_000_000) }
+            photoHeadStart=delay
+            await delay.value
+            photoHeadStart=nil
+        }
+        return frame
+    }
 
     private func prepare() async {
         guard let frame,!ended else { return }
         let url=self.url
         switch kind {
         case .photo:
-            maxPixel=PlayerModel.pictureBasePixel(stage:CGRect(origin:.zero,size:frame.size))
-            let pixel=maxPixel
-            let task=Task.detached(priority:.userInitiated) { PictureBox(image:PlayerModel.picture(url,maxPixel:pixel)) }
-            picture=task
+            guard let task=picture else { give();return }
             // The small picture saved inside the file is ready at once; the zoom starts with it,
             // and the sharp picture takes its place while the zoom runs.
             let thumbnail=await Task.detached(priority:.userInitiated) { Self.embeddedThumbnail(url,shape:frame.size) }.value
@@ -91,7 +108,7 @@ import NarplayerCore
         if zoom?.finished == true { revealWhenReady() }
     }
     /// The file did not open in a window (nothing to play there): take the zoom away.
-    func cancel() { ended=true;zoom?.end();zoom=nil }
+    func cancel() { photoHeadStart?.cancel();ended=true;zoom?.end();zoom=nil }
 
     private func begin(_ image:CGImage) {
         guard zoom == nil,!shown,!ended,!noPicture,let frame else { return }
@@ -111,8 +128,10 @@ import NarplayerCore
             }
         }
         zoom.run()
+        photoHeadStart?.cancel()
     }
     private func give() {
+        photoHeadStart?.cancel()
         noPicture=true
         if window != nil { reveal() }
     }
@@ -141,7 +160,7 @@ import NarplayerCore
     // MARK: Reading the file
 
     /// The picture's size in pixels, turned as it shows. Only the header is read, so this is quick.
-    nonisolated static func shape(_ url:URL,kind:PlayItem.Kind) async -> CGSize? {
+    private nonisolated static func shape(_ url:URL,kind:PlayItem.Kind,asset:AVURLAsset?) async -> CGSize? {
         switch kind {
         case .photo:
             return await Task.detached(priority:.userInitiated) { () -> CGSize? in
@@ -153,8 +172,7 @@ import NarplayerCore
                 return orientation >= 5 ? CGSize(width:height,height:width):CGSize(width:width,height:height)
             }.value
         case .video:
-            let asset=AVURLAsset(url:url)
-            guard let track=try? await asset.loadTracks(withMediaType:.video).first,
+            guard let asset,let track=try? await asset.loadTracks(withMediaType:.video).first,
                   let loaded=try? await track.load(.naturalSize,.preferredTransform) else { return nil }
             let shown=loaded.0.applying(loaded.1)
             let result=CGSize(width:abs(shown.width),height:abs(shown.height))
@@ -175,8 +193,8 @@ import NarplayerCore
         return abs(ratio-1)<0.03 ? image:nil
     }
     /// The first frame of a video, turned as it plays.
-    private nonisolated static func firstFrame(_ url:URL,longest:CGFloat) async -> CGImage? {
-        let generator=AVAssetImageGenerator(asset:AVURLAsset(url:url))
+    private nonisolated static func firstFrame(_ asset:AVURLAsset,longest:CGFloat) async -> CGImage? {
+        let generator=AVAssetImageGenerator(asset:asset)
         generator.appliesPreferredTrackTransform=true
         generator.maximumSize=CGSize(width:longest,height:longest)
         // The nearest key frame is enough, and much quicker to make.
@@ -210,7 +228,7 @@ import NarplayerCore
     private(set) var finished=false
     var onFinish:()->Void={}
     private static func room(in size:CGSize,below:CGFloat)->CGRect { CGRect(x:0,y:0,width:size.width,height:size.height*below) }
-    nonisolated static let duration=0.26
+    nonisolated static let duration=0.20
 
     init(image:CGImage,to frame:NSRect) {
         let screen=NSScreen.screens.first { $0.frame.intersects(frame) } ?? NSScreen.main

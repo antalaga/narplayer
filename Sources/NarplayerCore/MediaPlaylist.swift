@@ -63,31 +63,48 @@ public enum PlaySearch {
 }
 
 public enum MediaPlaylist {
+    // Type detection depends only on the extension. Cache misses as well as hits for this scan.
+    private struct Scan {
+        private var kinds:[String:PlayItem.Kind?]=[:]
+        mutating func item(_ url:URL)->PlayItem? {
+            let ext=url.pathExtension.lowercased()
+            if kinds[ext] == nil { kinds.updateValue(PlayItem.Kind.detect(url),forKey:ext) }
+            guard let kind=kinds[ext] ?? nil else { return nil }
+            return PlayItem(url:url,kind:kind)
+        }
+    }
+
     /// Media files in the order given. A folder adds the media inside it (and its subfolders), sorted by name.
     /// Other files are left out. The video half of an iPhone Live Photo is left out when its photo is there.
-    /// A very large folder is read up to twice `limit` files, then sorted, so the scan stays bounded.
+    /// A very large folder is read up to twice `limit` distinct media files before sorting.
     public static func items(from urls:[URL],limit:Int=5000)->[PlayItem] {
         guard limit>0 else { return [] }
-        let cap=limit*2
-        var files:[URL]=[]
+        let cap=limit > Int.max/2 ? Int.max:limit*2
+        var seen=Set<URL>()
+        var scan=Scan()
+        func uniqueItem(_ file:URL)->PlayItem? {
+            guard let item=scan.item(file),seen.insert(file.standardizedFileURL).inserted else { return nil }
+            return item
+        }
+        var files:[PlayItem]=[]
         for url in urls {
             if (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true,!["rtfd","pages"].contains(url.pathExtension.lowercased()) {
                 guard files.count<cap else { break }
                 let remaining=cap-files.count
-                var found:[URL]=[]
+                var found:[PlayItem]=[]
                 if let enumerator=FileManager.default.enumerator(at:url,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) {
                     while let next=enumerator.nextObject() {
                         guard let file=next as? URL else { continue }
                         guard (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else { continue }
-                        found.append(file)
+                        if let item=uniqueItem(file) { found.append(item) }
                         if found.count>=remaining { break }
                     }
                 }
-                files += found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-            } else { files.append(url) }
+                files += sorted(found,by: \.path)
+            } else if let item=uniqueItem(url) { files.append(item) }
             if files.count>=cap { break }
         }
-        return Array(media(files).prefix(limit))
+        return Array(withoutPairedMovies(files).prefix(limit))
     }
     /// A single file opens with the media beside it: the files in the same folder (not in the folders
     /// above or inside it), sorted by name. `start` is the place of the opened file. Nil when the file
@@ -95,26 +112,35 @@ public enum MediaPlaylist {
     public static func folder(around file:URL,limit:Int=5000)->(items:[PlayItem],start:Int)? {
         guard limit>0,PlayItem.Kind.detect(file) != nil else { return nil }
         let found=(try? FileManager.default.contentsOfDirectory(at:file.deletingLastPathComponent(),includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants,.skipsSubdirectoryDescendants])) ?? []
-        let files=found.filter { (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        // Most often the listed path is the same as the opened one. Resolving links is slower, so it is the fallback.
-        let plain=file.standardizedFileURL.path
-        let target=file.resolvingSymlinksInPath().path
-        guard let fileIndex=files.firstIndex(where:{ $0.standardizedFileURL.path == plain }) ?? files.firstIndex(where:{ $0.resolvingSymlinksInPath().path == target }) else { return nil }
-        let opened=files[fileIndex].path
-        // A very full folder: build only the part around the opened file.
-        let window=max(limit*2,limit+2)
-        let low=max(0,min(fileIndex-window/2,max(0,files.count-window)))
-        let high=min(files.count,low+window)
-        let items=media(Array(files[low..<high]))
-        guard let index=items.firstIndex(where:{ $0.url.path == opened }) else { return nil }
+        // Apply the window to playable rows. Documents and paired movies must not take up places.
+        var scan=Scan()
+        let files=found.compactMap { url -> PlayItem? in
+            guard (try? url.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else { return nil }
+            return scan.item(url)
+        }
+        let items=sorted(withoutPairedMovies(files),by: \.lastPathComponent)
+        let name=file.lastPathComponent
+        let index:Int
+        if let match=items.firstIndex(where:{ $0.url.lastPathComponent == name }) {
+            index=match
+        } else {
+            let target=file.resolvingSymlinksInPath().path
+            guard let match=items.firstIndex(where:{ $0.url.resolvingSymlinksInPath().path == target }) else { return nil }
+            index=match
+        }
         guard items.count>limit else { return (items,index) }
         let start=max(0,min(index-limit/2,items.count-limit))
         return (Array(items[start..<start+limit]),index-start)
     }
+    /// Extract each sort key once. Comparing a pair of rows should not reparse both URLs.
+    private static func sorted(_ files:[PlayItem],by key:KeyPath<URL,String>)->[PlayItem] {
+        let keyed=files.map { (item:$0,name:$0.url[keyPath:key]) }
+        return keyed.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map(\.item)
+    }
     /// The media files, in the same order. The video half of an iPhone Live Photo is left out when its photo is there.
-    static func media(_ files:[URL])->[PlayItem] {
-        var items=files.compactMap { url in PlayItem.Kind.detect(url).map { PlayItem(url:url,kind:$0) } }
+    private static func withoutPairedMovies(_ files:[PlayItem])->[PlayItem] {
+        guard files.contains(where:{ $0.kind == .video && $0.url.pathExtension.lowercased() == "mov" }) else { return files }
+        var items=files
         let photos=Set(items.filter { $0.kind == .photo }.map { $0.url.deletingPathExtension().path.lowercased() })
         items.removeAll { $0.kind == .video && $0.url.pathExtension.lowercased() == "mov" && photos.contains($0.url.deletingPathExtension().path.lowercased()) }
         return items
@@ -144,11 +170,20 @@ public struct PlayNavigator:Sendable {
 
     public init(items:[PlayItem],filter:PlayFilter = .all,shuffle:Bool=false,repeats:Bool=true,random:@escaping @Sendable (Int)->Int={ Int.random(in:0..<max(1,$0)) }) {
         self.items=items;self.filter=filter;self.shuffle=shuffle;self.repeats=repeats;self.random=random
-        if visible.isEmpty { self.filter = .all }
+        refreshVisible()
         current=shuffle ? pickUnseen():visible.first
         restartHistory()
     }
-    public var visible:[Int] { items.indices.filter { filter.allows(items[$0].kind) } }
+    /// Navigation, prefetching and the controls share the same rows until the list or filter changes.
+    public private(set) var visible:[Int]=[]
+    private mutating func refreshVisible() {
+        if filter != .all {
+            visible=items.indices.filter { filter.allows(items[$0].kind) }
+            if !visible.isEmpty { return }
+            filter = .all
+        }
+        visible=Array(items.indices)
+    }
     /// The filter choices worth showing: All plus each kind that is there. None when there is only one kind.
     public var filters:[PlayFilter] {
         let kinds=Set(items.map(\.kind))
@@ -158,6 +193,7 @@ public struct PlayNavigator:Sendable {
     public var item:PlayItem? { current.map { items[$0] } }
     /// The place of the current item among the visible ones, from 1, and their count.
     public var place:(index:Int,count:Int) {
+        if filter == .all,let current { return (current+1,items.count) }
         let list=visible
         guard let current,let at=list.firstIndex(of:current) else { return (0,list.count) }
         return (at+1,list.count)
@@ -191,6 +227,7 @@ public struct PlayNavigator:Sendable {
     public mutating func setFilter(_ next:PlayFilter) {
         guard next != filter,items.contains(where:{ next.allows($0.kind) }) else { return }
         filter=next
+        refreshVisible()
         if let current,next.allows(items[current].kind) { restartHistory();return }
         let list=visible
         current=shuffle ? list[random(list.count)]:(list.first { $0>(current ?? -1) } ?? list.first)
@@ -200,7 +237,9 @@ public struct PlayNavigator:Sendable {
     @discardableResult public mutating func append(_ new:[PlayItem])->Int {
         var known=Set(items.map(\.url.standardizedFileURL))
         let fresh=new.filter { known.insert($0.url.standardizedFileURL).inserted }
+        guard !fresh.isEmpty else { return 0 }
         items+=fresh
+        refreshVisible()
         if current == nil { current=visible.first;restartHistory() }
         return fresh.count
     }
@@ -217,13 +256,29 @@ public struct PlayNavigator:Sendable {
             let kept=visible.filter { !gone.contains($0) }
             landing=kept.first { $0>old } ?? kept.last { $0<old }
         }
-        func shifted(_ index:Int)->Int { index-gone.filter { $0<index }.count }
-        items=items.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
-        if !items.contains(where:{ filter.allows($0.kind) }) { filter = .all }
-        current=landing.map(shifted) ?? visible.first
-        history=history.filter { !gone.contains($0) }.map(shifted)
-        seen=Set(seen.filter { !gone.contains($0) }.map(shifted))
-        if let current,let at=history.firstIndex(of:current) { position=at } else { restartHistory() }
+        // Map old indices once, even when removing thousands of rows.
+        var shifted=[Int?](repeating:nil,count:items.count)
+        var kept:[PlayItem]=[]
+        for index in items.indices where !gone.contains(index) {
+            shifted[index]=kept.count
+            kept.append(items[index])
+        }
+        items=kept
+        refreshVisible()
+        current=landing.flatMap { shifted[$0] } ?? visible.first
+        // The same song can occur in several rounds. Preserve this visit, even after going back.
+        position=history.prefix(position).filter { shifted[$0] != nil }.count
+        history=history.compactMap { shifted[$0] }
+        seen=Set(seen.compactMap { shifted[$0] })
+        if lostCurrent {
+            if let current,shuffle {
+                // Keep the path back and the current round when moving to the next surviving row.
+                history.removeSubrange(position...)
+                if history.last != current { history.append(current) }
+                position=history.count-1
+                seen.insert(current)
+            } else { restartHistory() }
+        }
         return lostCurrent
     }
     public mutating func jump(to index:Int) { guard items.indices.contains(index) else { return };current=index;restartHistory() }

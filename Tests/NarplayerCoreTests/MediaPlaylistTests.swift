@@ -39,4 +39,23 @@ final class MediaPlaylistTests:XCTestCase {
         let items=MediaPlaylist.items(from:[folder],limit:3)
         XCTAssertLessThanOrEqual(items.count,3)
     }
+    func testDocumentsDoNotDisplaceNearbyMedia() throws {
+        for i in 0..<12 { try Data().write(to:folder.appendingPathComponent("song-\(i).txt")) }
+        let around=try XCTUnwrap(MediaPlaylist.folder(around:folder.appendingPathComponent("song.mp3"),limit:2))
+        XCTAssertEqual(names(around.items),["live.heic","song.mp3"])
+        XCTAssertEqual(around.start,1)
+    }
+    func testOverlappingSelectionsKeepFirstOccurrence() {
+        let song=folder.appendingPathComponent("song.mp3")
+        let nested=folder.appendingPathComponent("inside")
+        let items=MediaPlaylist.items(from:[song,nested,folder,song])
+        XCTAssertEqual(Array(names(items).prefix(2)),["song.mp3","deep.jpg"])
+        XCTAssertEqual(items.count,6)
+        XCTAssertEqual(Set(names(items)).count,items.count)
+    }
+    func testNonMediaDoesNotConsumeScanLimit() {
+        let notes=folder.appendingPathComponent("notes.txt")
+        let song=folder.appendingPathComponent("song.mp3")
+        XCTAssertEqual(names(MediaPlaylist.items(from:[notes,notes,song],limit:1)),["song.mp3"])
+    }
 }

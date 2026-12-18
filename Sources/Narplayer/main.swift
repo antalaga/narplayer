@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import AVFoundation
 import NarplayerCore
 
 /// Narplayer's colour: the red of a pomegranate seed.
@@ -23,7 +24,6 @@ final class PlayerWindow:NSWindow {
         // the picture, the playlist and the controls.
         backgroundColor = .windowBackgroundColor
         collectionBehavior.insert(.fullScreenPrimary);contentMinSize=Self.minimumSize
-        model.plannedSize=frame.size
         let hosting=NSHostingView(rootView:MediaPlayerView(model:model).tint(Color.narplayer));hosting.sizingOptions=[]
         contentView=hosting
         // The title (for the Window menu and Mission Control) follows the item on screen.
@@ -241,26 +241,27 @@ final class RecentItems:NSDocumentController {
     private func open(_ urls:[URL],remember:Bool=true,selection:Selection?) {
         guard !urls.isEmpty else { return }
         opening+=1
-        var look=Self.firstFile(urls).flatMap { url in Opening(url,place:{ [weak self] pixels in self?.place(pixels) ?? .zero }) }
-        // One file opens with the media in its folder. Reading a protected folder (Downloads, Desktop,
-        // Documents) can wait a second or two for the system's privacy check, so the window does not
-        // wait for it: it opens with the file alone, and the folder joins the list when it is read.
-        let alone=urls.count == 1 ? look.map { PlayItem(url:$0.url,kind:$0.kind) }:nil
+        let first=Self.firstFile(urls)
+        var look=first.flatMap { url in Opening(url,place:{ [weak self] pixels in self?.place(pixels) ?? .zero }) }
+        // A selected file is already known. Start it without waiting for folder access or sorting.
+        let alone=urls.count == 1 ? first.flatMap { url in PlayItem.Kind.detect(url).map { PlayItem(url:url,kind:$0) } }:nil
         Task { [weak self] in
             guard let self else { return }
             var asked=urls
             let scan=Task { await Self.items(for:urls) }
-            var built=alone == nil ? await scan.value:await Self.wait(scan,seconds:0.1)
-            if built != nil {
-                // Parts of the selection that came while the list was built.
+            let items:[PlayItem],start:Int?
+            if let alone {
+                items=[alone];start=0
+            } else {
+                var built=await scan.value
                 while let selection,selection.urls != asked { asked=selection.urls;built=await Self.items(for:asked) }
                 OpenTiming.mark("list")
+                items=built.items;start=built.start
             }
             self.opening-=1
-            let items=built?.items ?? alone.map { [$0] } ?? []
             guard !items.isEmpty else { look?.cancel();self.nothingToPlay(asked);return }
             if remember { for url in asked.prefix(10) { NSDocumentController.shared.noteNewRecentDocumentURL(url) } }
-            let model=PlayerModel(items:items,start:built == nil ? 0:built?.start)
+            let model=PlayerModel(items:items,start:start)
             // A folder, or shuffle: the first item is known only now.
             if look?.url != model.item?.url {
                 look?.cancel()
@@ -270,22 +271,18 @@ final class RecentItems:NSDocumentController {
             if let look,let task=look.picture { model.adoptPicture(task,url:look.url,maxPixel:look.maxPixel) }
             let window=self.present(model,frame:frame,look:look)
             selection?.window=window
-            if built == nil {
+            // Finder can deliver more files while we wait for the window's shape.
+            if let selection,selection.urls != asked { self.rebuild(window,for:selection);return }
+            if let alone {
                 let folder=await scan.value
                 OpenTiming.mark("list")
-                if window.isVisible,selection == nil || selection?.urls == asked { window.model.replaceList(folder.items) }
+                // Preserve edits, and never replace a newer Finder selection with the older scan.
+                guard selection == nil || selection?.urls == asked,model.navigator.items == [alone],
+                      folder.items.count>1,let index=folder.start else { return }
+                var merged=folder.items
+                merged[index]=alone
+                model.replaceList(merged)
             }
-            if let selection,selection.urls != asked { self.rebuild(window,for:selection) }
-        }
-    }
-    /// The task's result, or nil when it takes longer than `seconds`. The task goes on either way.
-    private typealias Built=(items:[PlayItem],start:Int?)
-    private final class Once { var done=false;func claim()->Bool { defer { done=true };return !done } }
-    private static func wait(_ task:Task<Built,Never>,seconds:Double) async -> Built? {
-        let once=Once()
-        return await withCheckedContinuation { (continuation:CheckedContinuation<Built?,Never>) in
-            Task { @MainActor in let value=await task.value;if once.claim() { continuation.resume(returning:value) } }
-            Task { @MainActor in try? await Task.sleep(nanoseconds:UInt64(seconds*1_000_000_000));if once.claim() { continuation.resume(returning:nil) } }
         }
     }
     /// The file the window will most likely show first: the first file chosen (not a folder).
@@ -324,6 +321,8 @@ final class RecentItems:NSDocumentController {
         return frame.integral
     }
     @discardableResult private func present(_ model:PlayerModel,frame:NSRect,look:Opening?)->PlayerWindow {
+        model.plannedSize=frame.size
+        model.load(openingAsset:look?.asset)
         let window=PlayerWindow(model:model,frame:frame)
         windows.append(window)
         window.onClose={ [weak self,weak window] in self?.windows.removeAll { $0 === window } }

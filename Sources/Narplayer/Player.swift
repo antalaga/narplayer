@@ -106,6 +106,7 @@ private final class CachedPicture {
     private var failureObserver:NSObjectProtocol?
     private var statusObserver:NSKeyValueObservation?
     private var generation=UUID()
+    private var pendingSeek:(id:UUID,target:Double)?
     private var jumpCount=0,jumpDirection=0,lastJump=Date.distantPast
     private var noteTask:Task<Void,Never>?
     private var volumeGate=VolumeGate()
@@ -324,17 +325,35 @@ private final class CachedPicture {
 
     func togglePlay() {
         guard let player,item?.kind != .photo else { return }
-        if player.rate == 0 { if duration>0,clock.time >= duration-0.05 { player.seek(to:.zero);clock.time=0 };player.play() } else { player.pause() }
+        if player.rate == 0 { if duration>0,clock.time >= duration-0.05 { seek(0) };player.play() } else { player.pause() }
     }
-    func seek(_ seconds:Double) { player?.seek(to:CMTime(seconds:seconds,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero);clock.time=seconds }
+    func seek(_ seconds:Double) {
+        guard let player,seconds.isFinite,duration>0 else { return }
+        let target=min(duration,max(0,seconds))
+        let id=UUID()
+        pendingSeek=(id,target)
+        clock.time=target
+        player.seek(to:CMTime(seconds:target,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero) { [weak self,weak player] _ in
+            Task { @MainActor in
+                guard let self,let player,self.player === player,self.pendingSeek?.id == id else { return }
+                self.pendingSeek=nil
+            }
+        }
+    }
+    func updateTime(_ seconds:Double,from source:AVPlayer) {
+        guard player === source,pendingSeek == nil,seconds.isFinite else { return }
+        clock.time=seconds
+    }
     /// ↑ jumps forward and ↓ back. Quick presses in a row jump further: 5, 10, 15, 30, 60 seconds.
     func jump(forward:Bool) {
-        guard let player,item?.kind != .photo else { return }
+        guard let player,item?.kind != .photo,duration>0 else { return }
         let direction=forward ? 1:-1
         if Date().timeIntervalSince(lastJump)>1.2 || direction != jumpDirection { jumpCount=0 }
         jumpCount+=1;jumpDirection=direction;lastJump=Date()
         let steps:[Double]=[5,10,15,30,60],amount=steps[min(jumpCount,steps.count)-1]
-        let now=player.currentTime().seconds.isFinite ? player.currentTime().seconds:clock.time
+        // Rapid presses can arrive before AVPlayer finishes the previous seek.
+        let time=player.currentTime().seconds
+        let now=pendingSeek?.target ?? (time.isFinite ? time:clock.time)
         let target=max(0,min(max(0,duration-0.1),now+Double(direction)*amount))
         seek(target)
         jumpNote="\(forward ? "+":"−")\(Int(amount)) s"
@@ -381,7 +400,7 @@ private final class CachedPicture {
     }
 
     /// Shows the current item in the view that fits its kind.
-    func load() {
+    func load(openingAsset:AVURLAsset?=nil) {
         let previousPhoto=image
         stop()
         let current=UUID();generation=current
@@ -425,7 +444,7 @@ private final class CachedPicture {
             if poster != nil,poster?.url != url { poster=nil }
             // One asset for the player, the playability check, the duration and the tags. The player starts
             // at once and the check runs beside it, so a good file does not wait for the check to finish.
-            let asset=AVURLAsset(url:url)
+            let asset=openingAsset ?? AVURLAsset(url:url)
             let playerItem=AVPlayerItem(asset:asset)
             let player=AVPlayer(playerItem:playerItem);player.volume=min(1,volume);player.isMuted=muted;self.player=player
             applyVolume()
@@ -441,6 +460,7 @@ private final class CachedPicture {
                 guard status != .unknown else { return }
                 Task { @MainActor in
                     guard let self,self.player?.currentItem === item,self.generation == current else { return }
+                    if status == .readyToPlay { OpenTiming.mark("ready") }
                     self.preparing=false
                     if status == .failed,self.failure == nil {
                         self.failure=Self.playbackFailure(item.error)
@@ -479,6 +499,7 @@ private final class CachedPicture {
         }
     }
     func stop() {
+        pendingSeek=nil;lastJump = .distantPast
         token.cancel()
         generation=UUID()
         fullPictureTask?.cancel();fullPictureTask=nil;fullPictureURL=nil
@@ -651,7 +672,6 @@ struct MediaPlayerView:View {
     @State private var resizing=false
     @State private var dropTarget=false
     @State private var volumeShown=false
-    @State private var started=false
     /// The arrows at the sides of a song view. They show while the mouse moves and fade a moment after it stops.
     @State private var arrowsShown=false
     @State private var overArrow=false
@@ -719,7 +739,7 @@ struct MediaPlayerView:View {
             model.changeVolume(by:amount);return true
         }))
         // Minimize keeps the player going; only closing the window stops it (see PlayerWindows).
-        .onAppear { if !started { started=true;model.load() };updateBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { model.listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
+        .onAppear { updateBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { model.listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
         .onChange(of:volumeShown) { _ in updateBar() }
         // A closed list must not leave the pointer marked inside it, or swipes and the scroll wheel stop working.
         .onChange(of:model.listShown) { shown in
@@ -737,13 +757,13 @@ struct MediaPlayerView:View {
             if let image=model.image { AnimatedImageView(image:image,zoom:model.zoom) } else { Color.clear }
         case .video?:
             if let player=model.player {
-                VideoLayerView(player:player,onTime:{ if model.player === player { model.clock.time=$0 } },onPlayback:{ if model.player === player { model.clock.playing=$0 } },zoom:model.zoom,poster:model.poster?.url == model.item?.url ? model.poster?.image:nil).id(ObjectIdentifier(player))
+                VideoLayerView(player:player,onTime:{ model.updateTime($0,from:player) },onPlayback:{ if model.player === player { model.clock.playing=$0 } },zoom:model.zoom,poster:model.poster?.url == model.item?.url ? model.poster?.image:nil).id(ObjectIdentifier(player))
             } else { Color.clear }
         case .audio?:
             ZStack {
                 Color.black
                 AudioVisual(model:model,clock:model.clock).environment(\.colorScheme,.dark)
-                if let player=model.player { VideoLayerView(player:player,onTime:{ if model.player === player { model.clock.time=$0 } },onPlayback:{ if model.player === player { model.clock.playing=$0 } }).frame(width:1,height:1).opacity(0).id(ObjectIdentifier(player)) }
+                if let player=model.player { VideoLayerView(player:player,onTime:{ model.updateTime($0,from:player) },onPlayback:{ if model.player === player { model.clock.playing=$0 } }).frame(width:1,height:1).opacity(0).id(ObjectIdentifier(player)) }
             }
         case nil:
             Text("No photos, videos or music here.").foregroundStyle(.secondary)
