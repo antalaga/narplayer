@@ -189,9 +189,9 @@ final class RecentItems:NSDocumentController {
             Task { @MainActor in await PlayerProbe.run(output:output) }
             return
         }
-        // Self-test for the Settings window: --settings-shot OUT
+        // Self-test for the Settings window: --settings-shot OUT [--dark]
         if let index=CommandLine.arguments.firstIndex(of:"--settings-shot"),index+1<CommandLine.arguments.count {
-            SettingsWindow.drawPages(to:URL(fileURLWithPath:CommandLine.arguments[index+1]));NSApp.terminate(nil);return
+            SettingsWindow.drawPages(to:URL(fileURLWithPath:CommandLine.arguments[index+1]),dark:CommandLine.arguments.contains("--dark"));NSApp.terminate(nil);return
         }
         // Wait one turn: files opened from Finder or Nar arrive just after launch.
         DispatchQueue.main.async { [self] in

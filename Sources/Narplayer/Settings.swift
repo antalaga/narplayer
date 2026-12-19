@@ -34,10 +34,11 @@ enum PlayerSettings {
         shared=window
         window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
     }
-    /// Self-test: draws each page to OUT-photo.png, OUT-audio.png and OUT-video.png.
-    static func drawPages(to output:URL) {
+    /// Self-test: draws each page to OUT-photo.png, OUT-audio.png and OUT-video.png, light or dark.
+    static func drawPages(to output:URL,dark:Bool=false) {
         for page in SettingsView.Page.allCases {
-            let view=NSHostingView(rootView:SettingsView(page:page).tint(Color.narplayer))
+            let view=NSHostingView(rootView:SettingsView(page:page).tint(Color.narplayer).background(Color(nsColor:.windowBackgroundColor)))
+            view.appearance=NSAppearance(named:dark ? .darkAqua:.aqua)
             view.frame=NSRect(x:0,y:0,width:520,height:440);view.layoutSubtreeIfNeeded()
             let window=NSWindow(contentRect:view.frame,styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
             window.titlebarAppearsTransparent=true;window.contentView=view;window.layoutIfNeeded();view.display()

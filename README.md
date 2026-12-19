@@ -9,11 +9,40 @@
 
 <p align="center">Photos, videos and music play one after another.<br>Open one file, and the rest of the folder follows.</p>
 
-<p align="center"><a href="https://github.com/antalaga/narplayer/releases/latest/download/Narplayer.dmg"><strong>Download for Mac</strong></a> · <a href="https://ozdel.eu/narplayer/">Website</a> · <a href="#install">Install</a> · <a href="#nothing-leaves-your-mac">Privacy</a></p>
+<p align="center"><a href="https://github.com/antalaga/narplayer/releases/latest/download/Narplayer.dmg"><img src="docs/images/download.svg" width="300" alt="Download Nar Player for Mac"></a></p>
 
-<p align="center"><sub>Free and open source · macOS 13 or later · Apple Silicon and Intel</sub></p>
+<p align="center">
+<a href="https://github.com/antalaga/narplayer/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/antalaga/narplayer?style=flat-square&label=version&color=D42A4A"></a>
+<img alt="macOS 13 or later" src="https://img.shields.io/badge/macOS-13%2B-1d1d1f?style=flat-square&logo=apple&logoColor=white">
+<img alt="Apple Silicon and Intel" src="https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-universal-6e6e73?style=flat-square">
+<img alt="Free" src="https://img.shields.io/badge/price-free-2E7D4F?style=flat-square">
+<a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/github/license/antalaga/narplayer?style=flat-square&color=8E1B33"></a>
+</p>
+
+<p align="center"><a href="https://ozdel.eu/narplayer/">Website</a> · <a href="#new-in-150">What’s new</a> · <a href="#install">Install</a> · <a href="#nothing-leaves-your-mac">Privacy</a></p>
 
 <p align="center"><img src="docs/images/player.png" width="640" alt="Nar Player showing a photo, with the control bar and the playlist button"></p>
+
+## New in 1.5.0
+
+**Full screen that glows.** The colours at the edges of a photo or video go on around it for a short way, then fade into a light tint, like a TV with ambient light. A new photo shows with its glow at once.
+
+<p align="center"><img src="docs/images/ambient.png" width="760" alt="Nar Player in full screen: a portrait sunset photo in the middle, its pink, violet and blue colours glowing at the sides"></p>
+
+**Settings, one page each.** Press **⌘,** to choose:
+
+- **Photo:** the full-screen background (Ambient, White or Black) and Glass.
+- **Audio:** the song view, the song colours, and what happens when a song ends.
+- **Video:** the full-screen background, and what happens when a video ends.
+
+<p align="center">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
+<img src="docs/images/settings-light.png" width="460" alt="The Photo page of Nar Player Settings: background Ambient, White or Black, and a Glass switch">
+</picture>
+</p>
+
+<sub>All changes: [release notes](https://github.com/antalaga/narplayer/releases/latest).</sub>
 
 ## A day out is not one kind of file.
 
@@ -27,8 +56,8 @@ Nar Player opens them all in the same window. Open one file, and the whole folde
 - **Videos:** play, jump and go full screen. No extra downloads.
 - **Music:** cover art, and nine views that move with the song.
 - **Playlist:** search, filter and shuffle, when you want to.
-- **Full screen:** the colours at the picture's edges go on around it, like a TV with ambient light. Or choose white or black.
-- **Settings (⌘,):** one page each for photos, music and videos: the full-screen background, glass, the song view and colours, and what happens at the end of a video or song.
+- **Full screen:** the picture's colours glow around it, like a TV with ambient light. Or choose white or black.
+- **Settings (⌘,):** one page each for photos, music and videos.
 
 Open one file and the other media in its folder come with it. Open a few files and only those play. Open a folder and all its media play, also in its subfolders.
 
@@ -99,6 +128,10 @@ To check the download, compare its SHA-256 with `SHA256SUMS.txt` on the [Release
 Nar Player does not update itself. To update, download the new version, quit the app, replace **Narplayer.app** in Applications and open it again.
 </details>
 
+## Made to go with Nar
+
+[Nar](https://github.com/antalaga/nar) converts, edits and reads files right in Finder, with one wheel. Its **Open** action plays your media in Nar Player.
+
 ## Build from source
 
 You need macOS 13 or later, Xcode and Swift 6.
@@ -108,7 +141,7 @@ swift test
 scripts/build-app.sh release
 ```
 
-The app is written to `build/Narplayer.app`. It is universal and has an ad-hoc signature. For a faster build for your own Mac, run `NARPLAYER_ARCHS=arm64 scripts/build-app.sh release`. `Narplayer --player-smoke OUT FILE...` runs a self-test of the player, and `Narplayer --settings-shot OUT` draws the Settings pages to images.
+The app is written to `build/Narplayer.app`. It is universal and has an ad-hoc signature. For a faster build for your own Mac, run `NARPLAYER_ARCHS=arm64 scripts/build-app.sh release`. `Narplayer --player-smoke OUT FILE...` runs a self-test of the player, and `Narplayer --settings-shot OUT [--dark]` draws the Settings pages to images.
 
 <details>
 <summary><strong>Publish a release (maintainers)</strong></summary>
