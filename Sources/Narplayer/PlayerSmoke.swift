@@ -6,6 +6,8 @@ import NarplayerCore
 @MainActor enum PlayerProbe {
     static let active=CommandLine.arguments.contains("--player-smoke")
     static weak var model:PlayerModel?
+    /// How many glows a video has had in full screen.
+    static var videoGlows=0
     static func run(output:URL) async {
         var log:[String]=[]
         func sleep(_ s:Double) async { try? await Task.sleep(nanoseconds:UInt64(s*1_000_000_000)) }
@@ -32,6 +34,11 @@ import NarplayerCore
             }
             // The same with the playlist open, and the full-screen glow in the room beside the photo.
             model.listShown=true;model.fullScreen=true;await sleep(1.5)
+            // A video's glow must follow it without a frame reader on the playing item: one changes how HDR shows.
+            if model.item?.kind == .video {
+                await sleep(3.5)
+                log.append("glow   readers=\(model.player?.currentItem?.outputs.count ?? -1) glows=\(PlayerProbe.videoGlows) playing=\(model.player.map { $0.rate != 0 } ?? false)")
+            }
             if let view=window.contentView?.superview,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
                 view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("list.png"))
             }

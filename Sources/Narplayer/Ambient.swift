@@ -41,6 +41,7 @@ struct AmbientBackground:View {
     private var source:ObjectIdentifier? { model.item?.kind == .video ? model.player.map(ObjectIdentifier.init):nil }
     private func show(_ picture:CGImage?,first:Bool=false) {
         guard let picture else { return }
+        if PlayerProbe.active { PlayerProbe.videoGlows+=1 }
         if first { var quiet=Transaction();quiet.disablesAnimations=true;withTransaction(quiet) { videoGlow=picture } } else { videoGlow=picture;version+=1 }
     }
 
@@ -48,34 +49,36 @@ struct AmbientBackground:View {
         let stage=stage
         guard stage.width>0,stage.height>0 else { return }
         guard model.item?.kind == .video,let player=model.player,let item=player.currentItem else { return }
+        // The glow reads its own small stills from the file. It never attaches anything to the playing item:
+        // a frame reader on the item changes how an HDR video shows on screen (it looks washed out).
+        let reader=Ambient.Box(Ambient.stillReader(for:item.asset))
+        func glow(at time:CMTime) async -> CGImage? {
+            await Task.detached(priority:.utility) { () -> CGImage? in
+                guard let frame=try? await reader.value.image(at:time).image else { return nil }
+                return Ambient.glow(CIImage(cgImage:frame),stage:stage)
+            }.value
+        }
         // A first glow at once, from the frame on screen.
-        let asset=item.asset,time=player.currentTime()
-        let first=await Task.detached(priority:.utility) { () -> CGImage? in
-            let generator=AVAssetImageGenerator(asset:asset);generator.appliesPreferredTrackTransform=true
-            generator.maximumSize=CGSize(width:256,height:256)
-            generator.requestedTimeToleranceBefore = .positiveInfinity;generator.requestedTimeToleranceAfter = .positiveInfinity
-            guard let frame=try? await generator.image(at:time).image else { return nil }
-            return Ambient.glow(CIImage(cgImage:frame),stage:stage)
-        }.value
-        guard !Task.isCancelled else { return }
-        show(first,first:true)
-        // Then the frames as they play.
-        let output=AVPlayerItemVideoOutput(pixelBufferAttributes:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
-        item.add(output)
-        defer { item.remove(output) }
-        let turn=await Ambient.orientation(of:asset)
+        show(await glow(at:player.currentTime()),first:true)
+        // Then about once a second while it plays.
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds:1_000_000_000)
             guard !Task.isCancelled,player.rate != 0 else { continue }
-            let now=output.itemTime(forHostTime:CACurrentMediaTime())
-            guard output.hasNewPixelBuffer(forItemTime:now),let buffer=output.copyPixelBuffer(forItemTime:now,itemTimeForDisplay:nil) else { continue }
-            let frame=Ambient.Box(CIImage(cvPixelBuffer:buffer).oriented(turn))
-            show(await Task.detached(priority:.utility) { Ambient.glow(frame.value,stage:stage) }.value)
+            let picture=await glow(at:player.currentTime())
+            guard !Task.isCancelled else { return }
+            show(picture)
         }
     }
 }
 
 enum Ambient {
+    /// Small stills of a video for its glow, from the nearest key frame, so it costs little.
+    static func stillReader(for asset:AVAsset)->AVAssetImageGenerator {
+        let generator=AVAssetImageGenerator(asset:asset);generator.appliesPreferredTrackTransform=true
+        generator.maximumSize=CGSize(width:256,height:256)
+        generator.requestedTimeToleranceBefore = .positiveInfinity;generator.requestedTimeToleranceAfter = .positiveInfinity
+        return generator
+    }
     /// Lets a Core Image value go to a background task.
     struct Box<Value>:@unchecked Sendable { let value:Value;init(_ value:Value) { self.value=value } }
     private static let context=CIContext(options:[.workingColorSpace:CGColorSpace(name:CGColorSpace.sRGB)!])
@@ -180,17 +183,5 @@ enum Ambient {
         let hue=(c-SIMD3(repeating:bottom))/max(0.0001,top-bottom)
         let tint=SIMD3<Float>(repeating:1)-(SIMD3<Float>(repeating:1)-hue)*saturation
         return light*(1-0.3)+tint*light*0.3
-    }
-
-    /// The turn of a video's picture (a phone video filmed upright is stored on its side).
-    static func orientation(of asset:AVAsset) async -> CGImagePropertyOrientation {
-        guard let track=try? await asset.loadTracks(withMediaType:.video).first,
-              let transform=try? await track.load(.preferredTransform) else { return .up }
-        switch (transform.a,transform.b,transform.c,transform.d) {
-        case (0,1,-1,0): return .right
-        case (0,-1,1,0): return .left
-        case (-1,0,0,-1): return .down
-        default: return .up
-        }
     }
 }
