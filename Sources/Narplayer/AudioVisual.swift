@@ -76,7 +76,7 @@ struct AudioVisual:View {
 
     // MARK: Colours
 
-    /// Dawn skies, sea and mist. How strong they are depends on the colour mood (see SongColours).
+    /// Dawn skies, sea and mist, in the chosen colour family (see SongPalette). How strong they are depends on the colour mood (see SongColours).
     /// Every colour goes through the chosen mood, keeping its own hue so it stays clean:
     /// Soft lifts it to a light, gentle pastel; Night makes it deep and quiet; Bright keeps it as it is.
     func rgb(_ r:Double,_ g:Double,_ b:Double)->Color {
@@ -88,9 +88,9 @@ struct AudioVisual:View {
             else { hue=(r-g)/range+4 }
             hue=(hue/6+1).truncatingRemainder(dividingBy:1)
         }
-        let saturation=high>0 ? range/high:0
+        let family=model.palette.map(hue:hue,saturation:high>0 ? range/high:0,cover:model.coverTone)
         let mood=model.colours.tone
-        return Color(hue:hue,saturation:min(1,saturation*mood.saturation),brightness:min(1,mood.floor+high*mood.scale))
+        return Color(hue:family.hue,saturation:min(1,family.saturation*mood.saturation),brightness:min(1,mood.floor+high*mood.scale))
     }
     var mist:Color { rgb(0.88,0.90,0.98) }
     var sky:Color { rgb(0.62,0.80,0.96) }
@@ -295,6 +295,34 @@ struct AudioVisual:View {
         var x=UInt64(bitPattern:Int64(seed &* 7919 &+ salt &* 104_729 &+ 1))
         x ^= x>>33;x &*= 0xff51afd7ed558ccd;x ^= x>>33;x &*= 0xc4ceb9fe1a85ec53;x ^= x>>33
         return Double(x%100_000)/100_000
+    }
+}
+
+/// The colour family of the song views. Dawn is the views' own colours; the others move every colour
+/// into one family of hues and keep its light and dark, so each view stays as it is drawn, only in other colours.
+/// Album takes the main colour of the song's cover picture.
+enum SongPalette:String,CaseIterable {
+    case dawn,sunset,forest,berry,mono,album
+    static let key="songPalette"
+    var name:String { rawValue.capitalized }
+    /// The hue the views are drawn around (their blue), and how far each colour keeps from it.
+    static let home=0.58
+    /// A colour's hue and saturation in this family. `cover` is the cover's main hue and saturation, if it has one.
+    func map(hue:Double,saturation:Double,cover:(hue:Double,saturation:Double)?)->(hue:Double,saturation:Double) {
+        func around(_ centre:Double,_ spread:Double,_ strength:Double)->(hue:Double,saturation:Double) {
+            var away=hue-Self.home;away-=away.rounded()
+            return ((centre+away*spread+2).truncatingRemainder(dividingBy:1),min(1,saturation*strength))
+        }
+        switch self {
+        case .dawn: return (hue,saturation)
+        case .sunset: return around(0.04,0.25,1.1)
+        case .forest: return around(0.36,0.25,0.9)
+        case .berry: return around(0.88,0.25,1)
+        case .mono: return (hue,0)
+        case .album:
+            guard let cover else { return (hue,saturation) }
+            return around(cover.hue,0.25,min(1.1,max(0.35,cover.saturation*1.6)))
+        }
     }
 }
 

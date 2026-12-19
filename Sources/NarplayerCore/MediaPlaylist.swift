@@ -212,6 +212,9 @@ public struct PlayNavigator:Sendable {
         guard repeats,let first=list.first,first != current else { return false }
         self.current=first;return true
     }
+    /// Whether → or ← has somewhere to go. Without repeat, they stop at the ends of the list.
+    public var hasNext:Bool { var copy=self;return copy.next() }
+    public var hasPrevious:Bool { var copy=self;return copy.previous() }
     @discardableResult public mutating func previous()->Bool {
         let list=visible
         guard let current,!list.isEmpty else { return false }

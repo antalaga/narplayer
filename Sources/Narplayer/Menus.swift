@@ -20,7 +20,7 @@ import AppKit
         let menu=NSMenu(title:"Narplayer")
         menu.addItem(item("About Narplayer",#selector(AppDelegate.showAbout)))
         menu.addItem(.separator())
-        menu.addItem(item("Settings…",#selector(AppDelegate.showSettings),","))
+        menu.addItem(item("Settings…",#selector(PlayerWindow.toggleSettings(_:)),","))
         menu.addItem(item("Make Narplayer the Default Player…",#selector(AppDelegate.makeDefault)))
         menu.addItem(.separator())
         let services=NSMenuItem(title:"Services",action:nil,keyEquivalent:"");let list=NSMenu(title:"Services");services.submenu=list;NSApp.servicesMenu=list

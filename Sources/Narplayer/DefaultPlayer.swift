@@ -36,6 +36,15 @@ import UniformTypeIdentifiers
         Task { await apply(chosen) }
     }
 
+    /// For each group: whether Finder now opens its first type in Narplayer.
+    static func status()->[Bool] {
+        groups.map { group in
+            guard let ext=group.extensions.first,let type=UTType(filenameExtension:ext),
+                  let app=NSWorkspace.shared.urlForApplication(toOpen:type) else { return false }
+            return Bundle(url:app)?.bundleIdentifier == Bundle.main.bundleIdentifier
+        }
+    }
+
     static func apply(_ extensions:[String]) async {
         var seen=Set<String>(),failed:[String]=[]
         let app=Bundle.main.bundleURL

@@ -4,9 +4,9 @@ import Combine
 import AVFoundation
 import NarplayerCore
 
-/// Narplayer's colour: the red of a pomegranate seed.
-extension NSColor { static let narplayer=NSColor(srgbRed:0.89,green:0.16,blue:0.29,alpha:1) }
-extension Color { static let narplayer=Color(nsColor:.narplayer) }
+/// Narplayer's colour, as chosen in Settings › General. Blue unless another is chosen.
+extension NSColor { static var narplayer:NSColor { ThemeColour.current.colour } }
+extension Color { static var narplayer:Color { Color(nsColor:.narplayer) } }
 
 /// One player window. Minimized, it keeps playing. Closed, it stops and lets go of its files.
 final class PlayerWindow:NSWindow {
@@ -20,17 +20,26 @@ final class PlayerWindow:NSWindow {
         self.model=model
         super.init(contentRect:frame,styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         titleVisibility = .hidden;titlebarAppearsTransparent=true;isReleasedWhenClosed=false
-        // The window follows the system's look (light or dark, as in System Settings): the frame around
-        // the picture, the playlist and the controls.
-        backgroundColor = .windowBackgroundColor
+        // The window follows the system's look (light or dark, as in System Settings) in a faint tone of the
+        // colour chosen in Settings: the frame around the picture, the playlist and the controls.
+        backgroundColor=ThemeColour.surface
         collectionBehavior.insert(.fullScreenPrimary);contentMinSize=Self.minimumSize
-        let hosting=NSHostingView(rootView:MediaPlayerView(model:model).tint(Color.narplayer));hosting.sizingOptions=[]
+        let hosting=NSHostingView(rootView:MediaPlayerView(model:model).themed());hosting.sizingOptions=[]
         contentView=hosting
         // The title (for the Window menu and Mission Control) follows the item on screen.
         titleWatch=model.$navigator.map { $0.item?.url }.removeDuplicates().sink { [weak self] url in
             self?.title=url?.lastPathComponent ?? "Narplayer";self?.representedURL=url
         }
         acceptsMouseMovedEvents=true
+        // A new colour in Settings repaints the window at once.
+        themeWatch=NotificationCenter.default.addObserver(forName:UserDefaults.didChangeNotification,object:nil,queue:.main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self,ThemeColour.current != self.theme else { return }
+                self.theme=ThemeColour.current
+                if self.isOpaque { self.backgroundColor=ThemeColour.surface }
+                self.contentView?.superview?.needsDisplay=true
+            }
+        }
         setButtons(false,animated:false)
         // The model knows when the window is in full screen, for the glow around the picture.
         let changes:[(Notification.Name,Bool)]=[(NSWindow.willEnterFullScreenNotification,true),(NSWindow.didExitFullScreenNotification,false),(NSWindow.didEnterFullScreenNotification,true)]
@@ -41,18 +50,20 @@ final class PlayerWindow:NSWindow {
         }
     }
     private var fullScreenWatches:[NSObjectProtocol]=[]
+    private var themeWatch:NSObjectProtocol?
+    private var theme=ThemeColour.current
     /// The height of the strip under the hidden title bar, above the picture.
     static let stripHeight:CGFloat={
         let content=NSRect(x:0,y:0,width:400,height:400)
         return NSWindow.frameRect(forContentRect:content,styleMask:[.titled]).height-content.height
     }()
-    /// The system's window colour, for the frame around the picture and for the opening zoom.
+    /// The window's colour, for the frame around the picture and for the opening zoom.
     static func stageColour(for appearance:NSAppearance=NSApp.effectiveAppearance)->NSColor {
         var colour=NSColor.black
-        appearance.performAsCurrentDrawingAppearance { colour=NSColor(cgColor:NSColor.windowBackgroundColor.cgColor) ?? .black }
+        appearance.performAsCurrentDrawingAppearance { colour=NSColor(cgColor:ThemeColour.surface.cgColor) ?? .black }
         return colour
     }
-    override func close() { buttonsTask?.cancel();fullScreenWatches.forEach { NotificationCenter.default.removeObserver($0) };fullScreenWatches=[];model.close();super.close();onClose();onClose={} }
+    override func close() { buttonsTask?.cancel();themeWatch.map(NotificationCenter.default.removeObserver);themeWatch=nil;fullScreenWatches.forEach { NotificationCenter.default.removeObserver($0) };fullScreenWatches=[];model.close();super.close();onClose();onClose={} }
 
     // MARK: Almost frameless
 
@@ -123,6 +134,7 @@ final class PlayerWindow:NSWindow {
     }
     @objc func findInList(_ sender:Any?) { model.searchRequest+=1 }
     @objc func togglePlaylist(_ sender:Any?) { model.listShown.toggle() }
+    @objc func toggleSettings(_ sender:Any?) { model.settingsShown.toggle() }
     @objc func zoomInPicture(_ sender:Any?) { model.zoomStep(1) }
     @objc func zoomOutPicture(_ sender:Any?) { model.zoomStep(-1) }
     @objc func wholePicture(_ sender:Any?) { model.resetZoom() }
@@ -191,7 +203,7 @@ final class RecentItems:NSDocumentController {
         }
         // Self-test for the Settings window: --settings-shot OUT [--dark]
         if let index=CommandLine.arguments.firstIndex(of:"--settings-shot"),index+1<CommandLine.arguments.count {
-            SettingsWindow.drawPages(to:URL(fileURLWithPath:CommandLine.arguments[index+1]),dark:CommandLine.arguments.contains("--dark"));NSApp.terminate(nil);return
+            SettingsPages.draw(to:URL(fileURLWithPath:CommandLine.arguments[index+1]),dark:CommandLine.arguments.contains("--dark"));NSApp.terminate(nil);return
         }
         // Wait one turn: files opened from Finder or Nar arrive just after launch.
         DispatchQueue.main.async { [self] in
@@ -354,7 +366,6 @@ final class RecentItems:NSDocumentController {
         panel.beginSheetModal(for:window) { response in if response == .OK { MainActor.assumeIsolated { window.model.add(panel.urls) } } }
     }
     @objc func makeDefault() { DefaultPlayer.ask() }
-    @objc func showSettings() { SettingsWindow.show() }
     @objc func showAbout() {
         NSApp.orderFrontStandardAboutPanel(options:[.credits:NSAttributedString(string:"Photos, videos and music, one after another.",attributes:[.font:NSFont.systemFont(ofSize:11),.foregroundColor:NSColor.secondaryLabelColor])])
         NSApp.activate(ignoringOtherApps:true)

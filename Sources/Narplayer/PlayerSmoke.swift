@@ -43,6 +43,13 @@ import NarplayerCore
                 view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("list.png"))
             }
             model.listShown=false;model.fullScreen=false;await sleep(0.4)
+            // Settings in their panel on the right side of the window.
+            model.settingsShown=true;await sleep(0.6)
+            if let view=window.contentView?.superview,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("settings.png"))
+            }
+            log.append("settings shown=\(model.settingsShown) list=\(model.listShown)")
+            model.settingsShown=false;await sleep(0.3)
         }
         for _ in 0..<3 { model.next();log.append("→      "+(await state())) }
         model.previous();log.append("←      "+(await state()))

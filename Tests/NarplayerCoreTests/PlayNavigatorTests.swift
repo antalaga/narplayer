@@ -17,6 +17,15 @@ final class PlayNavigatorTests:XCTestCase {
         n.repeats=false;n.previous();XCTAssertEqual(number(n),1,"Without repeat ← stops at the start.")
     }
 
+    func testWithoutRepeatTheListStopsAtItsEnds() {
+        var n=PlayNavigator(items:items,repeats:false)
+        XCTAssertFalse(n.hasPrevious);XCTAssertTrue(n.hasNext)
+        for _ in 0..<7 { n.next() };XCTAssertEqual(number(n),8)
+        XCTAssertFalse(n.hasNext);XCTAssertFalse(n.next(),"Without repeat → stops at the end.");XCTAssertEqual(number(n),8)
+        XCTAssertTrue(n.hasPrevious)
+        n.repeats=true;XCTAssertTrue(n.hasNext);n.next();XCTAssertEqual(number(n),1)
+    }
+
     func testShuffleWalksBackAlongWhatWasShown() {
         // The random picks: 5, then 2, then 8, then 3.
         let picks=Picks([4,1,4,0])
