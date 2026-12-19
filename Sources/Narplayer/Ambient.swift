@@ -6,12 +6,15 @@ import CoreImage
 /// Full screen: light around the picture, as a TV with ambient light gives the wall behind it.
 /// Each side goes on with the true colours along that edge of the picture for a short way, then they fade
 /// into a light, see-through tint of the same colours. A photo shows with its glow at once, with no fade.
-/// A video's glow follows it, about once a second. With Reduce Transparency on, the room keeps the plain system colour.
+/// A video's glow follows it, about once a second, and changes only when the picture does. With Reduce Transparency on, the room keeps the plain system colour.
 struct AmbientBackground:View {
     @ObservedObject var model:PlayerModel
     /// A video's glow. A photo's glow is ready with the photo (see `Ambient.photoGlow`), so it shows at once.
     @State private var videoGlow:CGImage?
-    @State private var version=0
+    /// A video's new glow, fading in over the old one. The old one stays fully there under it,
+    /// so the room never shows through while they change.
+    @State private var nextGlow:CGImage?
+    @State private var fade=0.0
     @State private var stage=CGSize.zero
     var body:some View {
         // In an overlay, so the glow never makes the stage larger.
@@ -23,12 +26,10 @@ struct AmbientBackground:View {
                         Image(decorative:glow,scale:1).resizable().interpolation(.high)
                     }
                 } else if let videoGlow {
-                    // A playing video's glow changes softly.
                     Image(decorative:videoGlow,scale:1).resizable().interpolation(.high)
-                        .id(version).transition(.opacity)
+                    if let nextGlow { Image(decorative:nextGlow,scale:1).resizable().interpolation(.high).opacity(fade) }
                 }
             }
-            .animation(.easeInOut(duration:0.8),value:version)
         }
         .background(GeometryReader { proxy in Color.clear.onAppear { stage=proxy.size }.onChange(of:proxy.size) { stage=$0 } })
         .clipped()
@@ -42,7 +43,11 @@ struct AmbientBackground:View {
     private func show(_ picture:CGImage?,first:Bool=false) {
         guard let picture else { return }
         if PlayerProbe.active { PlayerProbe.videoGlows+=1 }
-        if first { var quiet=Transaction();quiet.disablesAnimations=true;withTransaction(quiet) { videoGlow=picture } } else { videoGlow=picture;version+=1 }
+        var quiet=Transaction();quiet.disablesAnimations=true
+        if first { withTransaction(quiet) { videoGlow=picture;nextGlow=nil;fade=0 };return }
+        // The glow on top is the one on screen: it goes under, and the new one starts see-through on top.
+        withTransaction(quiet) { if let nextGlow { videoGlow=nextGlow };nextGlow=picture;fade=0 }
+        DispatchQueue.main.async { withAnimation(.easeInOut(duration:0.8)) { fade=1 } }
     }
 
     private func follow() async {
@@ -52,26 +57,56 @@ struct AmbientBackground:View {
         // The glow reads its own small stills from the file. It never attaches anything to the playing item:
         // a frame reader on the item changes how an HDR video shows on screen (it looks washed out).
         let reader=Ambient.Box(Ambient.stillReader(for:item.asset))
-        func glow(at time:CMTime) async -> CGImage? {
-            await Task.detached(priority:.utility) { () -> CGImage? in
-                guard let frame=try? await reader.value.image(at:time).image else { return nil }
-                return Ambient.glow(CIImage(cgImage:frame),stage:stage)
+        // The glow for the frame at a time, or nil when it is nearly the same as the glow on screen.
+        func glow(at time:CMTime,unlike shown:CGImage?) async -> CGImage? {
+            let shown=Ambient.Box(shown)
+            return await Task.detached(priority:.utility) { () -> CGImage? in
+                guard let frame=try? await reader.value.image(at:time).image,
+                      let glow=Ambient.glow(CIImage(cgImage:frame),stage:stage) else { return nil }
+                if let old=shown.value,Ambient.nearlySame(old,glow) { return nil }
+                return glow
             }.value
         }
         // A first glow at once, from the frame on screen.
-        show(await glow(at:player.currentTime()),first:true)
-        // Then about once a second while it plays.
+        var shown=await glow(at:player.currentTime(),unlike:nil)
+        show(shown,first:true)
+        // Then about once a second while it plays, only when the picture changes.
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds:1_000_000_000)
             guard !Task.isCancelled,player.rate != 0 else { continue }
-            let picture=await glow(at:player.currentTime())
-            guard !Task.isCancelled else { return }
-            show(picture)
+            guard let picture=await glow(at:player.currentTime(),unlike:shown),!Task.isCancelled else { continue }
+            shown=picture;show(picture)
         }
     }
 }
 
 enum Ambient {
+    /// True when two glows of the same size differ by less than the eye can tell on a wall of light:
+    /// about 2 % on average, and no part by more than about 6 %.
+    nonisolated static func nearlySame(_ a:CGImage,_ b:CGImage)->Bool {
+        guard a.width == b.width,a.height == b.height,let x=pixels(a),let y=pixels(b) else { return false }
+        // Compared in blocks of 8 × 8 pixels, so a small part that changes still counts.
+        let w=a.width,h=a.height,block=8
+        var total=0.0,count=0.0,most=0.0
+        for by in stride(from:0,to:h,by:block) { for bx in stride(from:0,to:w,by:block) {
+            var sum=0.0,n=0.0
+            for py in by..<min(h,by+block) { for px in bx..<min(w,bx+block) {
+                let i=(py*w+px)*4
+                for c in 0..<3 { sum+=abs(Double(x[i+c])-Double(y[i+c])) };n+=3
+            } }
+            let mean=sum/n/255;total+=mean;count+=1;most=max(most,mean)
+        } }
+        return total/count<0.02 && most<0.06
+    }
+    /// The pixels of an image as 8-bit RGBA.
+    nonisolated private static func pixels(_ image:CGImage)->[UInt8]? {
+        var data=[UInt8](repeating:0,count:image.width*image.height*4)
+        let made=data.withUnsafeMutableBytes { raw -> Bool in
+            guard let context=CGContext(data:raw.baseAddress,width:image.width,height:image.height,bitsPerComponent:8,bytesPerRow:image.width*4,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image,in:CGRect(x:0,y:0,width:image.width,height:image.height));return true
+        }
+        return made ? data:nil
+    }
     /// Small stills of a video for its glow, from the nearest key frame, so it costs little.
     static func stillReader(for asset:AVAsset)->AVAssetImageGenerator {
         let generator=AVAssetImageGenerator(asset:asset);generator.appliesPreferredTrackTransform=true
