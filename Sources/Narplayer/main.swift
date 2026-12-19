@@ -189,6 +189,10 @@ final class RecentItems:NSDocumentController {
             Task { @MainActor in await PlayerProbe.run(output:output) }
             return
         }
+        // Self-test for the Settings window: --settings-shot OUT
+        if let index=CommandLine.arguments.firstIndex(of:"--settings-shot"),index+1<CommandLine.arguments.count {
+            SettingsWindow.drawPages(to:URL(fileURLWithPath:CommandLine.arguments[index+1]));NSApp.terminate(nil);return
+        }
         // Wait one turn: files opened from Finder or Nar arrive just after launch.
         DispatchQueue.main.async { [self] in
             DefaultPlayer.offerOnce()
@@ -350,6 +354,7 @@ final class RecentItems:NSDocumentController {
         panel.beginSheetModal(for:window) { response in if response == .OK { MainActor.assumeIsolated { window.model.add(panel.urls) } } }
     }
     @objc func makeDefault() { DefaultPlayer.ask() }
+    @objc func showSettings() { SettingsWindow.show() }
     @objc func showAbout() {
         NSApp.orderFrontStandardAboutPanel(options:[.credits:NSAttributedString(string:"Photos, videos and music, one after another.",attributes:[.font:NSFont.systemFont(ofSize:11),.foregroundColor:NSColor.secondaryLabelColor])])
         NSApp.activate(ignoringOtherApps:true)

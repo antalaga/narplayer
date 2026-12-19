@@ -27,6 +27,8 @@ Nar Player opens them all in the same window. Open one file, and the whole folde
 - **Videos:** play, jump and go full screen. No extra downloads.
 - **Music:** cover art, and nine views that move with the song.
 - **Playlist:** search, filter and shuffle, when you want to.
+- **Full screen:** the colours at the picture's edges go on around it, like a TV with ambient light. Or choose white or black.
+- **Settings (⌘,):** one page each for photos, music and videos: the full-screen background, glass, the song view and colours, and what happens at the end of a video or song.
 
 Open one file and the other media in its folder come with it. Open a few files and only those play. Open a folder and all its media play, also in its subfolders.
 
@@ -106,7 +108,7 @@ swift test
 scripts/build-app.sh release
 ```
 
-The app is written to `build/Narplayer.app`. It is universal and has an ad-hoc signature. For a faster build for your own Mac, run `NARPLAYER_ARCHS=arm64 scripts/build-app.sh release`. `Narplayer --player-smoke OUT FILE...` runs a self-test of the player.
+The app is written to `build/Narplayer.app`. It is universal and has an ad-hoc signature. For a faster build for your own Mac, run `NARPLAYER_ARCHS=arm64 scripts/build-app.sh release`. `Narplayer --player-smoke OUT FILE...` runs a self-test of the player, and `Narplayer --settings-shot OUT` draws the Settings pages to images.
 
 <details>
 <summary><strong>Publish a release (maintainers)</strong></summary>

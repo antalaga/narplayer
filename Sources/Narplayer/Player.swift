@@ -126,6 +126,19 @@ private final class CachedPicture {
         muted=defaults.bool(forKey:"playerMuted")
         if let start { navigator.jump(to:start) }
         refreshListed()
+        // The Settings window changes the song view and colours; open players follow.
+        settingsWatch=NotificationCenter.default.addObserver(forName:UserDefaults.didChangeNotification,object:nil,queue:.main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.followSettings() }
+        }
+    }
+    private var settingsWatch:NSObjectProtocol?
+    private func followSettings() {
+        let defaults=UserDefaults.standard
+        if defaults.object(forKey:PlayerSettings.songViewKey) != nil {
+            let view=defaults.integer(forKey:PlayerSettings.songViewKey) % Self.visuals
+            if view != visual { visual=view }
+        }
+        if let mood=SongColours(rawValue:defaults.integer(forKey:PlayerSettings.songColoursKey)),mood != colours { colours=mood }
     }
     var item:PlayItem? { navigator.item }
     var shuffle:Bool {
@@ -440,7 +453,7 @@ private final class CachedPicture {
             }
         case .video,.audio:
             preparing=true
-            let url=item.url
+            let url=item.url,kind=item.kind
             if poster != nil,poster?.url != url { poster=nil }
             // One asset for the player, the playability check, the duration and the tags. The player starts
             // at once and the check runs beside it, so a good file does not wait for the check to finish.
@@ -451,7 +464,12 @@ private final class CachedPicture {
             endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:playerItem,queue:.main) { [weak self, weak player] _ in
                 Task { @MainActor in
                     guard let self,let player,self.player === player,self.generation == current else { return }
-                    self.next()
+                    // As chosen in Settings: the next item, the same one again, or stop here.
+                    switch PlayerSettings.end(for:kind) {
+                    case .next: self.next()
+                    case .again: player.seek(to:.zero);player.play()
+                    case .stop: break
+                    }
                 }
             }
             // The spinner stays until the item can play; a failure shows its reason.
@@ -585,6 +603,11 @@ private final class CachedPicture {
             guard !self.closed,let picture=box.image else { return }
             if let old=self.pictureCache.object(forKey:url as NSURL),old.maxPixel>maxPixel { return }
             self.pictureCache.setObject(CachedPicture(image:picture,maxPixel:maxPixel),forKey:url as NSURL,cost:Self.pictureCost(picture))
+            // In full screen, the glow is drawn now too, so the photo shows with it at once.
+            if self.fullScreen,!self.stageFrame.isEmpty {
+                let stage=self.stageFrame.size,box=Ambient.Box(picture)
+                Task.detached(priority:.utility) { _=Ambient.photoGlow(box.value,stage:stage) }
+            }
         }
     }
     /// Decodes the photos just after and before the current one, at the same size, so the arrows and
@@ -604,7 +627,7 @@ private final class CachedPicture {
     private func upgradePhotoIfNeeded() {
         guard item?.kind == .photo,zoom.scale>1.4,let url=item?.url else { return }
         if let full=fullPictureCache.object(forKey:url as NSURL) {
-            if image !== full { image=full;failure=nil }
+            if image !== full { Ambient.shareGlow(from:image,to:full);image=full;failure=nil }
             return
         }
         guard fullPictureURL != url else { return }
@@ -618,6 +641,7 @@ private final class CachedPicture {
             self.fullPictureURL=nil
             if let full=box.image {
                 self.fullPictureCache.setObject(full,forKey:url as NSURL,cost:Self.pictureCost(full))
+                Ambient.shareGlow(from:self.image,to:full)
                 self.image=full
                 self.failure=nil
             }
@@ -684,11 +708,11 @@ struct MediaPlayerView:View {
         HStack(spacing:0) {
             if model.listShown { playlist.frame(width:listWidth).transition(.move(edge:.leading)) }
             ZStack {
-                // Clear: the window's own colour shows around the picture. In full screen, the picture's glow.
+                // Clear: the window's own colour shows around the picture. In full screen, the background
+                // chosen in Settings: the picture's glow, white or black.
                 Color.clear
-                if model.fullScreen,model.item?.kind == .photo || model.item?.kind == .video,
-                   !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-                    AmbientBackground(model:model).transition(.opacity)
+                if model.fullScreen,model.item?.kind == .photo || model.item?.kind == .video {
+                    FullScreenBackground(model:model)
                 }
                 content.contentShape(Rectangle())
                     .background(GeometryReader { proxy in Color.clear.onAppear { model.stageFrame=proxy.frame(in:.global) }.onChange(of:proxy.frame(in:.global)) { model.stageFrame=$0 } })

@@ -3,47 +3,50 @@ import AppKit
 import AVFoundation
 import CoreImage
 
-/// Full screen: the room around the picture shows a soft, blurred copy of it, so its colours go on
-/// to the edges of the screen. A photo gives one glow. A video's glow follows it, about once a second.
-/// With Reduce Transparency on, the room keeps the plain system colour.
+/// Full screen: light around the picture, as a TV with ambient light gives the wall behind it.
+/// Each side goes on with the true colours along that edge of the picture for a short way, then they fade
+/// into a light, see-through tint of the same colours. A photo shows with its glow at once, with no fade.
+/// A video's glow follows it, about once a second. With Reduce Transparency on, the room keeps the plain system colour.
 struct AmbientBackground:View {
     @ObservedObject var model:PlayerModel
-    @State private var glow:CGImage?
+    /// A video's glow. A photo's glow is ready with the photo (see `Ambient.photoGlow`), so it shows at once.
+    @State private var videoGlow:CGImage?
     @State private var version=0
+    @State private var stage=CGSize.zero
     var body:some View {
-        // In an overlay, so the filled glow never makes the stage larger.
+        // In an overlay, so the glow never makes the stage larger.
         Color.clear.overlay {
             ZStack {
-                if let glow {
-                    Image(decorative:glow,scale:1).resizable().interpolation(.high).aspectRatio(contentMode:.fill)
+                Ambient.room
+                if model.item?.kind == .photo {
+                    if let picture=model.image,let glow=Ambient.photoGlow(picture,stage:stage) {
+                        Image(decorative:glow,scale:1).resizable().interpolation(.high)
+                    }
+                } else if let videoGlow {
+                    // A playing video's glow changes softly.
+                    Image(decorative:videoGlow,scale:1).resizable().interpolation(.high)
                         .id(version).transition(.opacity)
                 }
-                // A little dimmer, so the picture stays in front.
-                Color.black.opacity(0.22)
             }
+            .animation(.easeInOut(duration:0.8),value:version)
         }
+        .background(GeometryReader { proxy in Color.clear.onAppear { stage=proxy.size }.onChange(of:proxy.size) { stage=$0 } })
         .clipped()
-        .animation(.easeInOut(duration:0.8),value:version)
         .allowsHitTesting(false)
-        .task(id:source) { await follow() }
+        .task(id:Key(source:source,stage:stage)) { await follow() }
     }
+    /// A new glow for a new video, and for a new stage size: the glow is drawn for the picture's place on it.
+    private struct Key:Equatable { let source:ObjectIdentifier?;let stage:CGSize }
 
-    /// What the glow comes from: the photo on screen or the video player.
-    private var source:ObjectIdentifier? {
-        switch model.item?.kind {
-        case .photo?: model.image.map(ObjectIdentifier.init)
-        case .video?: model.player.map(ObjectIdentifier.init)
-        default: nil
-        }
+    private var source:ObjectIdentifier? { model.item?.kind == .video ? model.player.map(ObjectIdentifier.init):nil }
+    private func show(_ picture:CGImage?,first:Bool=false) {
+        guard let picture else { return }
+        if first { var quiet=Transaction();quiet.disablesAnimations=true;withTransaction(quiet) { videoGlow=picture } } else { videoGlow=picture;version+=1 }
     }
-    private func show(_ picture:CGImage?) { guard let picture else { return };glow=picture;version+=1 }
 
     private func follow() async {
-        if model.item?.kind == .photo,let image=model.image?.cgImage(forProposedRect:nil,context:nil,hints:nil) {
-            let source=Ambient.Box(CIImage(cgImage:image))
-            show(await Task.detached(priority:.utility) { Ambient.glow(source.value) }.value)
-            return
-        }
+        let stage=stage
+        guard stage.width>0,stage.height>0 else { return }
         guard model.item?.kind == .video,let player=model.player,let item=player.currentItem else { return }
         // A first glow at once, from the frame on screen.
         let asset=item.asset,time=player.currentTime()
@@ -52,10 +55,10 @@ struct AmbientBackground:View {
             generator.maximumSize=CGSize(width:256,height:256)
             generator.requestedTimeToleranceBefore = .positiveInfinity;generator.requestedTimeToleranceAfter = .positiveInfinity
             guard let frame=try? await generator.image(at:time).image else { return nil }
-            return Ambient.glow(CIImage(cgImage:frame))
+            return Ambient.glow(CIImage(cgImage:frame),stage:stage)
         }.value
         guard !Task.isCancelled else { return }
-        show(first)
+        show(first,first:true)
         // Then the frames as they play.
         let output=AVPlayerItemVideoOutput(pixelBufferAttributes:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA])
         item.add(output)
@@ -67,7 +70,7 @@ struct AmbientBackground:View {
             let now=output.itemTime(forHostTime:CACurrentMediaTime())
             guard output.hasNewPixelBuffer(forItemTime:now),let buffer=output.copyPixelBuffer(forItemTime:now,itemTimeForDisplay:nil) else { continue }
             let frame=Ambient.Box(CIImage(cvPixelBuffer:buffer).oriented(turn))
-            show(await Task.detached(priority:.utility) { Ambient.glow(frame.value) }.value)
+            show(await Task.detached(priority:.utility) { Ambient.glow(frame.value,stage:stage) }.value)
         }
     }
 }
@@ -75,20 +78,108 @@ struct AmbientBackground:View {
 enum Ambient {
     /// Lets a Core Image value go to a background task.
     struct Box<Value>:@unchecked Sendable { let value:Value;init(_ value:Value) { self.value=value } }
-    private static let context=CIContext()
+    private static let context=CIContext(options:[.workingColorSpace:CGColorSpace(name:CGColorSpace.sRGB)!])
 
-    /// The picture made very small (48 points on the long side) and soft. On screen it is stretched to fill.
-    nonisolated static func glow(_ image:CIImage)->CGImage? {
+    /// Photo glows already drawn, by picture and stage size. Narplayer draws them in the background
+    /// when it decodes a photo, so a new photo shows with its glow at once.
+    private final class PhotoGlow { let stage:CGSize;let image:CGImage;init(stage:CGSize,image:CGImage) { self.stage=stage;self.image=image } }
+    private static let lock=NSLock()
+    nonisolated(unsafe) private static let photos=NSMapTable<NSImage,PhotoGlow>.weakToStrongObjects()
+    private static func size(_ stage:CGSize)->CGSize { CGSize(width:stage.width.rounded(),height:stage.height.rounded()) }
+
+    /// The glow of a photo on a stage of this size: from the cache, or drawn now.
+    nonisolated static func photoGlow(_ picture:NSImage,stage:CGSize)->CGImage? {
+        let stage=size(stage)
+        guard stage.width>0,stage.height>0 else { return nil }
+        lock.lock();let known=photos.object(forKey:picture);lock.unlock()
+        if let known,known.stage == stage { return known.image }
+        guard let image=picture.cgImage(forProposedRect:nil,context:nil,hints:nil),let glow=glow(CIImage(cgImage:image),stage:stage) else { return nil }
+        lock.lock();photos.setObject(PhotoGlow(stage:stage,image:glow),forKey:picture);lock.unlock()
+        return glow
+    }
+    /// A larger copy of the same photo (loaded after a zoom) keeps the glow of the copy before it.
+    nonisolated static func shareGlow(from old:NSImage?,to new:NSImage) {
+        guard let old else { return }
+        lock.lock();if let known=photos.object(forKey:old) { photos.setObject(known,forKey:new) };lock.unlock()
+    }
+
+    /// The light tone far from the picture: a soft, warm white.
+    static let light=SIMD3<Float>(0.97,0.96,0.94)
+    static var room:Color { Color(.sRGB,red:Double(light.x),green:Double(light.y),blue:Double(light.z)) }
+
+    /// The whole stage, drawn small (192 pixels on the long side) and stretched to fill it on screen.
+    /// Next to the picture each side goes on with the true colours of its edge: a black edge stays black.
+    /// Further out the colours fade into a light, see-through tint, like light on a wall.
+    nonisolated static func glow(_ image:CIImage,stage:CGSize)->CGImage? {
         let extent=image.extent
-        guard extent.width>0,extent.height>0 else { return nil }
-        let scale=48/max(extent.width,extent.height)
-        let small=image.transformed(by:CGAffineTransform(translationX:-extent.minX,y:-extent.minY))
-            .applyingFilter("CILanczosScaleTransform",parameters:[kCIInputScaleKey:scale,kCIInputAspectRatioKey:1])
-        let room=CGRect(x:0,y:0,width:(extent.width*scale).rounded(.up),height:(extent.height*scale).rounded(.up))
-        let soft=small.clampedToExtent().applyingGaussianBlur(sigma:2.5)
-            .applyingFilter("CIColorControls",parameters:[kCIInputSaturationKey:1.15])
-            .cropped(to:room)
-        return context.createCGImage(soft,from:room)
+        guard extent.width>0,extent.height>0,stage.width>0,stage.height>0 else { return nil }
+        let long:CGFloat=192,unit=long/max(stage.width,stage.height)
+        let W=Int((stage.width*unit).rounded(.up)),H=Int((stage.height*unit).rounded(.up))
+        let fit=min(CGFloat(W)/extent.width,CGFloat(H)/extent.height)
+        let w=max(1,Int((extent.width*fit).rounded())),h=max(1,Int((extent.height*fit).rounded()))
+        let x0=(W-w)/2,y0=(H-h)/2
+        // The picture at its size on the small stage.
+        let small=image.clampedToExtent().transformed(by:CGAffineTransform(translationX:-extent.minX,y:-extent.minY))
+            .applyingFilter("CILanczosScaleTransform",parameters:[kCIInputScaleKey:CGFloat(h)/extent.height,kCIInputAspectRatioKey:(CGFloat(w)/extent.width)/(CGFloat(h)/extent.height)])
+        var pixels=[Float](repeating:0,count:w*h*4)
+        context.render(small,toBitmap:&pixels,rowBytes:w*16,bounds:CGRect(x:0,y:0,width:w,height:h),format:.RGBAf,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
+        func at(_ x:Int,_ y:Int)->SIMD3<Float> { let i=(y*w+x)*4;return SIMD3(pixels[i],pixels[i+1],pixels[i+2]) }
+        // The light of each side: the colours of a thin strip along that edge, softened along it.
+        let depth=max(1,min(w,h)/14)
+        func strip(_ count:Int,_ sample:(Int,Int)->SIMD3<Float>)->[SIMD3<Float>] {
+            let raw=(0..<count).map { i in (0..<depth).reduce(SIMD3<Float>(repeating:0)) { $0+sample(i,$1) }/Float(depth) }
+            let r=max(1,count/12)
+            return (0..<count).map { i in
+                let lo=max(0,i-r),hi=min(count-1,i+r)
+                return (lo...hi).reduce(SIMD3<Float>(repeating:0)) { $0+raw[$1] }/Float(hi-lo+1)
+            }
+        }
+        let left=strip(h) { y,d in at(d,y) },right=strip(h) { y,d in at(w-1-d,y) }
+        let low=strip(w) { x,d in at(x,d) },high=strip(w) { x,d in at(x,h-1-d) }
+        // The colour of each point around the picture.
+        let reach=Float(long)*0.045
+        var out=[Float](repeating:1,count:W*H*4)
+        for Y in 0..<H { for X in 0..<W {
+            let dx=X<x0 ? Float(x0-X):X>=x0+w ? Float(X-(x0+w-1)):0
+            let dy=Y<y0 ? Float(y0-Y):Y>=y0+h ? Float(Y-(y0+h-1)):0
+            let px=min(w-1,max(0,X-x0)),py=min(h-1,max(0,Y-y0))
+            var colour=SIMD3<Float>(repeating:0)
+            if dx>0 || dy>0 {
+                var sum=SIMD3<Float>(repeating:0),weight:Float=0
+                if dx>0 { let c=X<x0 ? left[py]:right[py];sum+=c*dx;weight+=dx }
+                if dy>0 { let c=Y<y0 ? low[px]:high[px];sum+=c*dy;weight+=dy }
+                colour=sum/weight
+            } else {
+                // Under the picture: the light of the nearest edge, so the softening never spreads the picture itself.
+                let sides=[(px,left[py]),(w-1-px,right[py]),(py,low[px]),(h-1-py,high[px])]
+                colour=sides.min { $0.0<$1.0 }!.1
+            }
+            let d=(dx*dx+dy*dy).squareRoot()
+            // Strong at the edge, then a long soft fall into the room.
+            // At the picture: its true edge colour, so a black edge goes on black.
+            // Further out: a light, see-through tint of that colour.
+            let fade=1-exp(-d/reach)
+            let c=colour+(pale(colour)-colour)*fade
+            let i=(Y*W+X)*4
+            out[i]=min(1,c.x);out[i+1]=min(1,c.y);out[i+2]=min(1,c.z);out[i+3]=1
+        } }
+        let data=out.withUnsafeBufferPointer { Data(buffer:$0) }
+        let lit=CIImage(bitmapData:data,bytesPerRow:W*16,size:CGSize(width:W,height:H),format:.RGBAf,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
+        let room=CGRect(x:0,y:0,width:W,height:H)
+        let soft=lit.clampedToExtent().applyingGaussianBlur(sigma:Double(long)*0.018).cropped(to:room)
+        return context.createCGImage(soft,from:room,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB))
+    }
+
+    /// Far from the picture: a pale, see-through tint of the edge colour on the soft white.
+    /// The tint keeps the colour's hue, brighter and a little more saturated, so even a dark edge ends light.
+    nonisolated static func pale(_ c:SIMD3<Float>)->SIMD3<Float> {
+        let top=max(c.x,c.y,c.z),bottom=min(c.x,c.y,c.z)
+        guard top>0.02 else { return light }
+        let saturation=min(1,(top-bottom)/top*1.3)
+        // The hue at full brightness, with the saturation above.
+        let hue=(c-SIMD3(repeating:bottom))/max(0.0001,top-bottom)
+        let tint=SIMD3<Float>(repeating:1)-(SIMD3<Float>(repeating:1)-hue)*saturation
+        return light*(1-0.3)+tint*light*0.3
     }
 
     /// The turn of a video's picture (a phone video filmed upright is stored on its side).
