@@ -739,8 +739,7 @@ struct MediaPlayerView:View {
     @State private var pointerInSettings=false
     @FocusState private var searchFocused:Bool
     var body:some View {
-        HStack(spacing:0) {
-            if model.listShown { playlist.frame(width:listWidth).transition(.move(edge:.leading)) }
+        ZStack {
             ZStack {
                 // Clear: the window's own colour shows around the picture. In full screen, the background
                 // chosen in Settings: the picture's glow, white or black.
@@ -774,14 +773,21 @@ struct MediaPlayerView:View {
                     }.padding(.horizontal,22).padding(.bottom,40).environment(\.colorScheme,.dark)
                         .opacity(arrowsShown ? 1:0).allowsHitTesting(arrowsShown)
                 }
-                VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
             }.frame(minWidth:0,maxWidth:.infinity).clipped()
             // The bar shows while the pointer is in the bottom strip of the stage, like the Dock.
             .onContinuousHover(coordinateSpace:.local) { phase in
                 if case .active(let point)=phase { nearBar=point.y>model.stageFrame.height-Self.barZone;showArrows() } else { nearBar=false;hideArrows() }
                 updateBar()
             }
-            if model.settingsShown { settingsPanel.frame(width:Self.settingsWidth).transition(.move(edge:.trailing)) }
+            // The playlist and Settings float over the picture like curtains: they slide in from their side and
+            // cover it, and nothing under them moves. They end above the control bar, so the bar stays in sight.
+            HStack(alignment:.top,spacing:0) {
+                if model.listShown { playlist.modifier(FloatingPanel()).frame(width:listWidth).transition(.move(edge:.leading).combined(with:.opacity)) }
+                Spacer(minLength:0)
+                if model.settingsShown { settingsPanel.modifier(FloatingPanel()).frame(width:Self.settingsWidth).transition(.move(edge:.trailing).combined(with:.opacity)) }
+            }
+            .padding(.horizontal,Self.panelGap).padding(.top,Self.panelGap).padding(.bottom,Self.panelBottom)
+            VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
         }
         .background(GeometryReader { proxy in
             Color.clear
@@ -879,7 +885,6 @@ struct MediaPlayerView:View {
             SettingsView()
         }
         .foregroundStyle(.primary)
-        .background(ThemePaint(panel:true))
         .onHover { pointerInSettings=$0 }
     }
     var playlist:some View {
@@ -918,8 +923,6 @@ struct MediaPlayerView:View {
             }
         }
         .foregroundStyle(.primary)
-        // The list is light or dark as set in System Settings, in a faint tone of the chosen colour.
-        .background(ThemePaint(panel:true))
         .overlay(alignment:.trailing) { resizeHandle }
         .onHover { pointerInList=$0 }
         // Files dropped on the list join it at the end.
@@ -944,18 +947,20 @@ struct MediaPlayerView:View {
             .help("Drag to resize the list")
     }
     static let narrowest:CGFloat=220,widest:CGFloat=560,settingsWidth:CGFloat=340
-    /// The stage keeps enough room for the control bar and the song picture.
-    static let minimumStageWidth:CGFloat=420
-    /// Keeps the list from taking so much width that the player has no room left.
+    /// The space between a floating panel and the window's edge, and the room kept free under a panel for the bar.
+    static let panelGap:CGFloat=10,panelBottom:CGFloat=104
+    /// The picture stays in sight between the two panels: this much at least.
+    static let minimumStageWidth:CGFloat=120
+    /// Keeps the list from taking so much width that it would reach Settings or cover the whole picture.
     func clampListWidth() {
         guard windowWidth>0 else { return }
-        let limit=min(Self.widest,max(Self.narrowest,windowWidth-Self.minimumStageWidth-(model.settingsShown ? Self.settingsWidth:0)))
+        let limit=min(Self.widest,max(Self.narrowest,windowWidth-2*Self.panelGap-Self.minimumStageWidth-(model.settingsShown ? Self.settingsWidth:0)))
         let next=min(limit,max(Self.narrowest,listWidth))
         if next != listWidth { listWidth=next }
     }
-    /// When the list and Settings do not both fit beside the stage, the one opened last stays.
+    /// When the list and Settings do not both fit side by side, the one opened last stays.
     func makeRoom(keepList:Bool) {
-        if model.listShown,model.settingsShown,windowWidth>0,windowWidth-Self.narrowest-Self.settingsWidth<Self.minimumStageWidth {
+        if model.listShown,model.settingsShown,windowWidth>0,windowWidth-2*Self.panelGap-Self.narrowest-Self.settingsWidth<Self.minimumStageWidth {
             if keepList { model.settingsShown=false } else { model.listShown=false }
         }
         clampListWidth()
@@ -1512,6 +1517,23 @@ struct ClearGlass:ViewModifier {
                 }
                 .overlay(shape.strokeBorder(LinearGradient(colors:[.white.opacity(scheme == .dark ? 0.28:0.70),.white.opacity(0.08)],startPoint:.top,endPoint:.bottom),lineWidth:0.75))
                 .shadow(color:.black.opacity(0.16),radius:18,y:6)
+        }
+    }
+}
+
+/// A floating panel: a card with round corners over the picture, in frosted glass with a soft shadow.
+/// On macOS 26 and later it is the system's glass, the same as the control bar.
+struct FloatingPanel:ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    func body(content:Content)->some View {
+        let shape=RoundedRectangle(cornerRadius:16,style:.continuous)
+        if #available(macOS 26.0,*) {
+            content.clipShape(shape).glassEffect(.regular,in:shape)
+        } else {
+            content.clipShape(shape)
+                .background(shape.fill(.regularMaterial))
+                .overlay(shape.strokeBorder(LinearGradient(colors:[.white.opacity(scheme == .dark ? 0.22:0.6),.white.opacity(0.06)],startPoint:.top,endPoint:.bottom),lineWidth:0.75))
+                .shadow(color:.black.opacity(0.18),radius:22,y:8)
         }
     }
 }
