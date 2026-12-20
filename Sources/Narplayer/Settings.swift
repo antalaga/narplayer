@@ -8,6 +8,13 @@ enum StageBackground:String,CaseIterable {
     var name:String { switch self { case .ambient:return "Ambient";case .white:return "White";case .black:return "Black" } }
 }
 
+enum PanelAppearance: String, CaseIterable {
+    case system, white, black
+
+    static let key = "sidePanelAppearance"
+    var name: String { rawValue.capitalized }
+}
+
 /// The app's colour: a few to choose from, kept simple. Blue is the default.
 enum ThemeColour:String,CaseIterable {
     case ocean,violet,pomegranate,amber,forest,graphite
@@ -31,24 +38,12 @@ enum ThemeColour:String,CaseIterable {
 extension ThemeColour {
     /// The window's colour around the picture: a faint tone of the chosen colour, light or dark with the system.
     /// It reads the choice each time it is drawn, so a new choice shows at the next redraw.
-    static let surface=NSColor(name:nil) { appearance in current.tone(dark:appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua,panel:false) }
-    /// The playlist and Settings panels: a little lighter than the window.
-    static let panel=NSColor(name:nil) { appearance in current.tone(dark:appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua,panel:true) }
-    func tone(dark:Bool,panel:Bool)->NSColor {
+    static let surface=NSColor(name:nil) { appearance in current.tone(dark:appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua) }
+    func tone(dark:Bool)->NSColor {
         var h:CGFloat=0,s:CGFloat=0,b:CGFloat=0,a:CGFloat=0
         (colour.usingColorSpace(.sRGB) ?? colour).getHue(&h,saturation:&s,brightness:&b,alpha:&a)
-        return dark ? NSColor(hue:h,saturation:s*0.30,brightness:panel ? 0.21:0.16,alpha:1)
-                    : NSColor(hue:h,saturation:s*(panel ? 0.05:0.09),brightness:panel ? 0.975:0.935,alpha:1)
-    }
-}
-
-/// A themed surface for SwiftUI: it follows a new colour choice at once.
-struct ThemePaint:View {
-    var panel=false
-    @AppStorage(ThemeColour.key) private var theme=ThemeColour.ocean.rawValue
-    var body:some View {
-        let choice=ThemeColour(rawValue:theme) ?? .ocean
-        Color(nsColor:NSColor(name:nil) { appearance in choice.tone(dark:appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua,panel:panel) }).ignoresSafeArea()
+        return dark ? NSColor(hue:h,saturation:s*0.30,brightness:0.16,alpha:1)
+                    : NSColor(hue:h,saturation:s*0.09,brightness:0.935,alpha:1)
     }
 }
 
@@ -71,12 +66,16 @@ enum PlayerSettings {
     static let videoBackgroundKey="videoBackground",videoEndKey="videoEnd",songEndKey="songEnd"
     /// The song view and colours are kept with the same keys as before (see PlayerModel).
     static let songViewKey="playerVisual",songColoursKey="playerColours"
+    static var songView: SongScene {
+        let value = UserDefaults.standard.object(forKey: songViewKey) as? Int
+        return value.flatMap(SongScene.init(rawValue:)) ?? .defaultScene
+    }
     static let shuffleKey="playerShuffle"
     /// After the last item: start again at the first, or stop there (the default).
     static let repeatKey="playerRepeat"
     static var repeats:Bool { UserDefaults.standard.bool(forKey:repeatKey) }
     /// Every choice on the Settings pages. Reset removes them, so each one goes back to its default.
-    static let allKeys=[shuffleKey,repeatKey,ThemeColour.key,SongPalette.key,photoBackgroundKey,photoGlassKey,
+    static let allKeys=[shuffleKey,repeatKey,ThemeColour.key,PanelAppearance.key,SongPalette.key,photoBackgroundKey,photoGlassKey,
                         videoBackgroundKey,videoEndKey,songEndKey,songViewKey,songColoursKey]
     static func reset() { allKeys.forEach(UserDefaults.standard.removeObject(forKey:)) }
     static func end(for kind:PlayItem.Kind)->ItemEnd {
@@ -91,7 +90,7 @@ enum PlayerSettings {
     /// and OUT-video.png, light or dark.
     static func draw(to output:URL,dark:Bool=false) {
         for page in SettingsView.Page.allCases {
-            let view=NSHostingView(rootView:SettingsView(page:page).themed().background(ThemePaint(panel:true)))
+            let view=NSHostingView(rootView:SettingsView(page:page).themed().modifier(SidePanelSurface()))
             view.appearance=NSAppearance(named:dark ? .darkAqua:.aqua)
             view.frame=NSRect(x:0,y:0,width:MediaPlayerView.settingsWidth,height:620);view.layoutSubtreeIfNeeded()
             let window=NSWindow(contentRect:view.frame,styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
@@ -117,13 +116,14 @@ struct SettingsView:View {
     @AppStorage(PlayerSettings.shuffleKey) private var shuffle=false
     @AppStorage(PlayerSettings.repeatKey) private var repeats=false
     @AppStorage(ThemeColour.key) private var theme=ThemeColour.ocean.rawValue
-    @AppStorage(SongPalette.key) private var songPalette=SongPalette.dawn.rawValue
+    @AppStorage(PanelAppearance.key) private var panelAppearance=PanelAppearance.system
+    @AppStorage(SongPalette.key) private var songPalette=SongPalette.dawn
     @AppStorage(PlayerSettings.photoBackgroundKey) private var photoBackground=StageBackground.ambient.rawValue
     @AppStorage(PlayerSettings.photoGlassKey) private var photoGlass=false
     @AppStorage(PlayerSettings.videoBackgroundKey) private var videoBackground=StageBackground.ambient.rawValue
     @AppStorage(PlayerSettings.videoEndKey) private var videoEnd=ItemEnd.next.rawValue
     @AppStorage(PlayerSettings.songEndKey) private var songEnd=ItemEnd.next.rawValue
-    @AppStorage(PlayerSettings.songViewKey) private var songView=0
+    @AppStorage(PlayerSettings.songViewKey) private var songView=SongScene.defaultScene.rawValue
     @AppStorage(PlayerSettings.songColoursKey) private var songColours=SongColours.soft.rawValue
     @State private var askReset=false
     /// Whether Finder opens videos, music and photos in Narplayer.
@@ -169,11 +169,16 @@ struct SettingsView:View {
                 setting("Shuffle") { Choices(options:[(false,"Off"),(true,"On")],selection:$shuffle) }
                 setting("At the end of the list") { Choices(options:[(false,"Stop"),(true,"Start again")],selection:$repeats) }
             }
-            section("App colour") {
-                HStack(alignment:.top,spacing:0) {
-                    ForEach(ThemeColour.allCases,id:\.rawValue) { choice in
-                        DotChoice(name:choice.name,fill:AnyShapeStyle(Color(nsColor:choice.colour)),on:theme == choice.rawValue) { theme=choice.rawValue }
+            section("Appearance") {
+                setting("App colour") {
+                    HStack(alignment:.top,spacing:0) {
+                        ForEach(ThemeColour.allCases,id:\.rawValue) { choice in
+                            DotChoice(name:choice.name,fill:AnyShapeStyle(Color(nsColor:choice.colour)),on:theme == choice.rawValue) { theme=choice.rawValue }
+                        }
                     }
+                }
+                setting("Side panels") {
+                    Choices(options:PanelAppearance.allCases.map { ($0,$0.name) },selection:$panelAppearance,perRow:3)
                 }
             }
             section("Default player") {
@@ -219,15 +224,24 @@ struct SettingsView:View {
     private var audio:some View {
         VStack(alignment:.leading,spacing:16) {
             section("Song view") {
-                setting("View") {
-                    Choices(options:AudioVisual.names.indices.map { ($0,AudioVisual.names[$0]) },
-                            selection:Binding(get:{ songView % AudioVisual.names.count },set:{ songView=$0 }),perRow:5)
+                Picker(selection: Binding(
+                    get: { SongScene(rawValue: songView) ?? .defaultScene },
+                    set: { songView = $0.rawValue }
+                )) {
+                    ForEach(SongScene.allCases, id: \.self) { scene in
+                        Text(scene.name).tag(scene)
+                    }
+                } label: {
+                    Text("Visualization").font(.system(size: 12)).foregroundStyle(.primary.opacity(0.8))
                 }
+                .pickerStyle(.menu)
                 setting("Mood") { Choices(options:SongColours.allCases.map { ($0.rawValue,$0.name) },selection:$songColours) }
                 setting("Colour") {
-                    HStack(alignment:.top,spacing:0) {
-                        ForEach(SongPalette.allCases,id:\.rawValue) { family in
-                            DotChoice(name:family.name,fill:paletteFill(family),symbol:family == .album ? "photo":nil,on:songPalette == family.rawValue) { songPalette=family.rawValue }
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(SongPalette.allCases, id: \.rawValue) { family in
+                            DotChoice(name: family.name, fill: paletteFill(family), on: songPalette == family) {
+                                songPalette = family
+                            }
                         }
                     }
                 }
@@ -255,16 +269,11 @@ struct SettingsView:View {
             content()
         }
     }
-    /// A colour family's sample: its sky, sea and blush, as the Bright mood shows them; a rainbow for Album.
-    private func paletteFill(_ family:SongPalette)->AnyShapeStyle {
-        if family == .album { return AnyShapeStyle(AngularGradient(colors:[.red,.orange,.yellow,.green,.blue,.purple,.red],center:.center)) }
-        let sample=[(0.62,0.80,0.96),(0.40,0.66,0.88),(0.96,0.66,0.74)].map { r,g,b -> Color in
-            let colour=NSColor(srgbRed:r,green:g,blue:b,alpha:1)
-            var h:CGFloat=0,s:CGFloat=0,v:CGFloat=0,a:CGFloat=0;colour.getHue(&h,saturation:&s,brightness:&v,alpha:&a)
-            let mapped=family.map(hue:Double(h),saturation:Double(s),cover:nil)
-            return Color(hue:mapped.hue,saturation:mapped.saturation,brightness:Double(v))
-        }
-        return AnyShapeStyle(LinearGradient(colors:sample,startPoint:.topLeading,endPoint:.bottomTrailing))
+    private func paletteFill(_ family: SongPalette) -> AnyShapeStyle {
+        let mood = SongColours(rawValue: songColours) ?? .soft
+        let ink = AudioVisual.Ink(palette: family, mood: mood)
+        let colors = [ink.atmosphere(0.09, 0.19, 0.97), ink.color(0.56, 0.56, 0.75), ink.rose]
+        return AnyShapeStyle(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
     }
 }
 
@@ -306,14 +315,12 @@ struct Choices<Value:Hashable>:View {
 struct DotChoice:View {
     let name:String
     let fill:AnyShapeStyle
-    var symbol:String?=nil
     let on:Bool
     let action:()->Void
     var body:some View {
         Button(action:action) {
             VStack(spacing:4) {
                 Circle().fill(fill).frame(width:22,height:22)
-                    .overlay { if let symbol { Image(systemName:symbol).font(.system(size:11,weight:.semibold)).foregroundStyle(.white) } }
                     .overlay(Circle().strokeBorder(Color.primary.opacity(0.12),lineWidth:0.5))
                     .padding(3)
                     .overlay(Circle().strokeBorder(on ? AnyShapeStyle(.tint):AnyShapeStyle(Color.clear),lineWidth:1.5))

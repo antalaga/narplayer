@@ -55,41 +55,81 @@ public enum NativeMedia {
     /// The peak of each step, and its energy (root mean square). The energy follows the beat much
     /// better than the peak, which stays near the top in loud, compressed music.
     public static func waveform(_ url:URL,bins:Int,isCancelled:@Sendable ()->Bool={ false }) async throws -> (peaks:[Float],energy:[Float]) {
+        guard bins>0 else { return ([],[]) }
+        let wave=try await readWaveform(url,bins:bins,includeBass:false,isCancelled:isCancelled)
+        return (wave.peaks,wave.energy)
+    }
+
+    /// About 25 steps a second for songs, with a memory limit for longer recordings.
+    public static func songAnalysis(_ url:URL,isCancelled:@Sendable ()->Bool={ false }) async throws -> (peaks:[Float],rhythm:Rhythm,classicAudio:ClassicAudio) {
+        let wave=try await readWaveform(url,bins:nil,includeBass:true,isCancelled:isCancelled)
+        let rhythm=Rhythm(energy:wave.energy,bass:wave.bass,stepSeconds:wave.stepSeconds)
+        return (wave.peaks,rhythm,wave.classicAudio)
+    }
+
+    private struct Waveform {
+        var peaks:[Float]=[]
+        var energy:[Float]=[]
+        var bass:[Float]=[]
+        var stepSeconds=0.04
+        var classicAudio=ClassicAudio()
+    }
+
+    private static func readWaveform(_ url:URL,bins requestedBins:Int?,includeBass:Bool,isCancelled:@Sendable ()->Bool) async throws -> Waveform {
         let asset=AVURLAsset(url:url)
-        guard bins>0,let track=try await asset.loadTracks(withMediaType:.audio).first else { return ([],[]) }
+        guard !isCancelled(),let track=try await asset.loadTracks(withMediaType:.audio).first else { return Waveform() }
         let seconds=try await asset.load(.duration).seconds
-        guard seconds.isFinite,seconds>0 else { return ([],[]) }
-        let rate=8000.0
+        guard seconds.isFinite,seconds>0 else { return Waveform() }
+        let bins=requestedBins ?? Int(min(36_000,max(1,(seconds*25).rounded())))
+        let rate=includeBass ? ClassicAudioCollector.sampleRate:8000.0
         let reader=try AVAssetReader(asset:asset)
         let output=AVAssetReaderTrackOutput(track:track,outputSettings:[
             AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:32,AVLinearPCMIsFloatKey:true,
             AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false,AVNumberOfChannelsKey:1,AVSampleRateKey:rate
         ])
         output.alwaysCopiesSampleData=false
-        guard reader.canAdd(output) else { return ([],[]) }
+        guard reader.canAdd(output) else { return Waveform() }
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
-        let perBin=max(1,Int((seconds*rate/Double(bins)).rounded(.up)))
+        let framesPerBin=seconds*rate/Double(bins)
+        let classic=includeBass ? ClassicAudioCollector(framesPerStep:framesPerBin,count:bins):nil
         var peaks=[Float](repeating:0,count:bins),squares=[Float](repeating:0,count:bins),counts=[Int](repeating:0,count:bins)
-        var index=0
+        var bassSquares=[Float](repeating:0,count:includeBass ? bins:0)
+        // Two low-pass stages isolate the kick and bass from the rest of the mix.
+        let lowPass=Float(1-exp(-2 * .pi*180/rate))
+        var low:Float=0, bass:Float=0
+        var endFrame=0.0
         while let buffer=output.copyNextSampleBuffer() {
-            if isCancelled() { reader.cancelReading();return ([],[]) }
+            if isCancelled() { reader.cancelReading();return Waveform() }
             guard let block=CMSampleBufferGetDataBuffer(buffer) else { continue }
             var length=0,pointer:UnsafeMutablePointer<CChar>?
             guard CMBlockBufferGetDataPointer(block,atOffset:0,lengthAtOffsetOut:nil,totalLengthOut:&length,dataPointerOut:&pointer) == kCMBlockBufferNoErr,let pointer else { continue }
             let count=length/MemoryLayout<Float>.size
+            let timestamp=CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+            let startFrame=timestamp.isFinite ? max(0,(timestamp*rate).rounded()):endFrame
+            if startFrame>endFrame+1 { low=0;bass=0 }
+            endFrame=startFrame+Double(count)
             pointer.withMemoryRebound(to:Float.self,capacity:count) { samples in
+                classic?.append(UnsafeBufferPointer(start:samples,count:count),startingAt:Int(startFrame))
                 for i in 0..<count {
-                    let bin=min(bins-1,index/perBin)
+                    let frame=startFrame+Double(i)
+                    let bin=Int(min(Double(bins-1),frame/framesPerBin))
                     let value=abs(samples[i])
                     if value>peaks[bin] { peaks[bin]=value }
                     squares[bin]+=value*value;counts[bin]+=1
-                    index+=1
+                    if includeBass {
+                        low+=(samples[i]-low)*lowPass
+                        bass+=(low-bass)*lowPass
+                        bassSquares[bin]+=bass*bass
+                    }
                 }
             }
         }
         if reader.status == .failed { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
-        let energy=(0..<bins).map { counts[$0]>0 ? min(1,(squares[$0]/Float(counts[$0])).squareRoot()):0 }
-        return (peaks.map { min(1,$0) },energy)
+        func rms(_ values:[Float])->[Float] {
+            values.indices.map { counts[$0]>0 ? min(1,(values[$0]/Float(counts[$0])).squareRoot()):0 }
+        }
+        return Waveform(peaks:peaks.map { min(1,$0) },energy:rms(squares),bass:rms(bassSquares),
+                        stepSeconds:seconds/Double(bins),classicAudio:classic?.result() ?? ClassicAudio())
     }
 }

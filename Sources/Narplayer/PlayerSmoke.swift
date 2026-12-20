@@ -64,10 +64,21 @@ import NarplayerCore
         let requested=model.clock.time
         await sleep(0.5)
         log.append("jumps  \(first) \(second) \(back) time \(Int(before))→requested \(Int(requested))→\(Int(model.clock.time))")
-        // A click cycles the song views: picture, five waves, black, and back to the start.
-        let start=model.visual;var seen:[Int]=[]
-        for _ in 0..<PlayerModel.visuals { model.nextVisual();seen.append(model.visual);await sleep(0.2) }
-        log.append("views  \(start) → \(seen.map(String.init).joined(separator:",")) peaks=\(model.peaks.count)")
+        // A click cycles through every song view and returns to the start.
+        let start=model.visual;var seen:[SongScene]=[]
+        for _ in SongScene.allCases { model.nextVisual();seen.append(model.visual);await sleep(0.2) }
+        log.append("views  \(start.name) → \(seen.map(\.name).joined(separator:",")) complete=\(Set(seen).count == SongScene.allCases.count && model.visual == start)")
+        let defaults=UserDefaults.standard
+        defaults.removeObject(forKey:PlayerSettings.songViewKey)
+        await sleep(0.1)
+        let defaultScene=model.visual
+        defaults.set(SongScene.cover.rawValue,forKey:PlayerSettings.songViewKey)
+        await sleep(0.1)
+        let coverPersists=model.visual == .cover
+        defaults.set(SongScene.spectrum.rawValue,forKey:PlayerSettings.songViewKey)
+        await sleep(0.1)
+        log.append("view preferences default=\(defaultScene.name) cover=\(coverPersists) spectrum=\(model.visual == .spectrum)")
+        model.selectVisual(start)
         for filter in PlayFilter.allCases { model.filter=filter;log.append("filter \(filter.rawValue) "+(await state())) }
         model.filter = .all
         log.append("choices "+model.navigator.filters.map(\.rawValue).joined(separator:","))
@@ -154,23 +165,69 @@ import NarplayerCore
             let seconds=model.duration>0 ? model.duration:1
             log.append("rhythm steps=\(model.rhythm.energy.count) beats=\(model.rhythm.beats.count) (\(String(format:"%.1f",Double(model.rhythm.beats.count)/seconds*60)) a minute)")
             model.colours = .soft
-            for visual in 1...8 {
-                model.visual=visual;await sleep(0.6)
+            for visual in SongScene.animated {
+                model.selectVisual(visual);await sleep(0.6)
                 if let view=window.contentView,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
-                    view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("visual\(visual).png"))
+                    view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("visual\(visual.rawValue).png"))
                 }
             }
-            // The other colour moods, on the first view.
+            // The other colour moods.
             for mood in [SongColours.night,.bright] {
                 model.colours=mood
-                for visual in [1,4,8] {
-                    model.visual=visual;await sleep(0.6)
+                for visual in [SongScene.prism,.spectrum,.oscilloscope,.tunnel,.songMap] {
+                    model.selectVisual(visual);await sleep(0.6)
                     if let view=window.contentView,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
-                        view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("colours-\(mood.name)\(visual).png"))
+                        view.cacheDisplay(in:view.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("colours-\(mood.name)\(visual.rawValue).png"))
                     }
                 }
             }
             model.colours = .soft
+            // Both cards should retain the same solid colour over a bright scene and over black.
+            let savedPanelAppearance=defaults.object(forKey:PanelAppearance.key)
+            let savedWindowAppearance=window.appearance
+            model.listShown=true
+            model.settingsShown=true
+            func panelPicture(_ name:String?=nil)->[NSColor] {
+                guard let view=window.contentView,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) else { return [] }
+                view.cacheDisplay(in:view.bounds,to:picture)
+                if let name { try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("panel-\(name).png")) }
+                // Sample the card margins, where rows and section backgrounds cannot affect the colour.
+                let scale=Double(picture.pixelsWide)/view.bounds.width
+                let inset=Int((MediaPlayerView.panelGap+6)*scale)
+                return [inset,picture.pixelsWide-1-inset].compactMap { x in
+                    picture.colorAt(x:x,y:picture.pixelsHigh/2)?.usingColorSpace(.sRGB)
+                }
+            }
+            for (name,mode,look,light) in [
+                ("system-light",PanelAppearance.system,NSAppearance.Name.aqua,true),
+                ("system-dark",.system,.darkAqua,false),
+                ("white",.white,.darkAqua,true),
+                ("black",.black,.aqua,false)
+            ] {
+                window.appearance=NSAppearance(named:look)
+                defaults.set(mode.rawValue,forKey:PanelAppearance.key)
+                model.selectVisual(.ocean)
+                await sleep(0.4)
+                let overOcean=panelPicture(name)
+                model.selectVisual(.dark)
+                await sleep(0.3)
+                let overDark=panelPicture()
+                let solid=overOcean.count == 2 && overDark.count == 2 && zip(overOcean,overDark).allSatisfy { first,second in
+                    max(abs(first.redComponent-second.redComponent),abs(first.greenComponent-second.greenComponent),
+                        abs(first.blueComponent-second.blueComponent)) < 0.02
+                }
+                let expectedTone=overOcean.count == 2 && overOcean.allSatisfy { color in
+                    let brightness=(color.redComponent+color.greenComponent+color.blueComponent)/3
+                    // The native system surface can vary by appearance and display profile.
+                    return (brightness>0.5) == light
+                }
+                log.append("panel  \(name) solid=\(solid) tone=\(expectedTone)")
+            }
+            window.appearance=savedWindowAppearance
+            if let savedPanelAppearance { defaults.set(savedPanelAppearance,forKey:PanelAppearance.key) }
+            else { defaults.removeObject(forKey:PanelAppearance.key) }
+            model.listShown=false
+            model.settingsShown=false
         }
         // Past 100 %, the boost tap runs on the song (muted, so the test is silent).
         if let index=model.navigator.items.firstIndex(where:{ $0.kind == .audio }) {

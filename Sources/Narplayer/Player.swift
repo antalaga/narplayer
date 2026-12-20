@@ -36,17 +36,15 @@ private final class CachedPicture {
     @Published var peaks:[Float]=[]
     /// The song's energy and beats, for the views that move with the rhythm.
     @Published var rhythm=Rhythm()
-    /// What the audio view shows: 0 the picture, then the calm moving views, and last a black screen
-    /// (see AudioVisual.names). A click on it, or the side arrows, move between them.
-    @Published var visual:Int { didSet { UserDefaults.standard.set(visual,forKey:"playerVisual") } }
+    @Published private(set) var classicAudio = ClassicAudio()
+    /// What the audio view shows. Click it or use the side arrows to change scenes.
+    @Published private(set) var visual:SongScene
     /// A short note on screen after a jump, such as "+10 s".
     @Published var jumpNote:String?
     /// The colour mood of the song views. It is remembered.
     @Published var colours:SongColours { didSet { UserDefaults.standard.set(colours.rawValue,forKey:"playerColours") } }
     /// The colour family of the song views, as chosen in Settings › Audio.
     @Published var palette=SongPalette(rawValue:UserDefaults.standard.string(forKey:SongPalette.key) ?? "") ?? .dawn
-    /// The main hue and saturation of the song's cover picture, for the Album family. Nil without a cover.
-    @Published var coverTone:(hue:Double,saturation:Double)?
     /// Zoom and pan of the photo or video. A new item starts unzoomed.
     @Published var zoom=ZoomTransform()
     /// The stage's size and its frame in the window (top-left origin), for zooming at the pointer.
@@ -106,7 +104,6 @@ private final class CachedPicture {
     /// Rows that just appeared on screen. Their details are read before the rest of the list.
     private var infoPriority:[URL]=[]
     private var closed=false
-    static let visuals=AudioVisual.names.count
     private var token=CancellationToken()
     private var endObserver:NSObjectProtocol?
     private var failureObserver:NSObjectProtocol?
@@ -122,11 +119,11 @@ private final class CachedPicture {
     /// Sample frames the boost has handled (for the self-test).
     var boostedFrames:Int { boost.frames }
 
-    /// `start` is the item to show first (also with shuffle on). `visual` picks the song view without saving it (for the screen audit).
-    init(items:[PlayItem],start:Int?=nil,visual:Int?=nil) {
+    /// `start` is the item to show first (also with shuffle on).
+    init(items:[PlayItem],start:Int?=nil) {
         let defaults=UserDefaults.standard
         navigator=PlayNavigator(items:items,filter:.all,shuffle:defaults.bool(forKey:PlayerSettings.shuffleKey),repeats:PlayerSettings.repeats)
-        self.visual=(visual ?? defaults.integer(forKey:"playerVisual")) % Self.visuals
+        visual=PlayerSettings.songView
         colours=SongColours(rawValue:defaults.integer(forKey:"playerColours")) ?? .soft
         volume=min(1,max(0,defaults.object(forKey:"playerVolume") as? Float ?? 1))
         muted=defaults.bool(forKey:"playerMuted")
@@ -142,10 +139,8 @@ private final class CachedPicture {
         let defaults=UserDefaults.standard
         if PlayerSettings.repeats != navigator.repeats { navigator.repeats=PlayerSettings.repeats }
         if defaults.bool(forKey:PlayerSettings.shuffleKey) != navigator.shuffle { navigator.setShuffle(defaults.bool(forKey:PlayerSettings.shuffleKey)) }
-        if defaults.object(forKey:PlayerSettings.songViewKey) != nil {
-            let view=defaults.integer(forKey:PlayerSettings.songViewKey) % Self.visuals
-            if view != visual { visual=view }
-        }
+        let view=PlayerSettings.songView
+        if view != visual { visual=view }
         if let mood=SongColours(rawValue:defaults.integer(forKey:PlayerSettings.songColoursKey)),mood != colours { colours=mood }
         let family=SongPalette(rawValue:defaults.string(forKey:SongPalette.key) ?? "") ?? .dawn
         if family != palette { palette=family }
@@ -383,34 +378,16 @@ private final class CachedPicture {
         noteTask?.cancel();noteTask=Task { try? await Task.sleep(nanoseconds:900_000_000);if !Task.isCancelled { jumpNote=nil } }
     }
     /// The next or previous song view, with its name shown for a moment.
-    func nextVisual() { visual=(visual+1) % Self.visuals;showNote(AudioVisual.names[visual]) }
+    func selectVisual(_ scene: SongScene) {
+        visual = scene
+        UserDefaults.standard.set(scene.rawValue, forKey: PlayerSettings.songViewKey)
+    }
+
+    func nextVisual() { selectVisual(visual.advanced(by:1));showNote(visual.name) }
     /// The next colour mood for the song views, with its name shown for a moment.
     func nextColours() { chooseColours(SongColours(rawValue:(colours.rawValue+1) % SongColours.allCases.count) ?? .soft) }
-    /// The main colour of a picture: the average hue of its colourful parts, weighted by how colourful they are.
-    /// Nil when the picture is nearly grey.
-    nonisolated static func mainTone(of picture:NSImage)->(hue:Double,saturation:Double)? {
-        guard let image=picture.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return nil }
-        let side=24
-        var data=[UInt8](repeating:0,count:side*side*4)
-        let drawn=data.withUnsafeMutableBytes { raw -> Bool in
-            guard let context=CGContext(data:raw.baseAddress,width:side,height:side,bitsPerComponent:8,bytesPerRow:side*4,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            context.interpolationQuality = .medium;context.draw(image,in:CGRect(x:0,y:0,width:side,height:side));return true
-        }
-        guard drawn else { return nil }
-        var x=0.0,y=0.0,weight=0.0,saturation=0.0,count=0.0
-        for i in stride(from:0,to:data.count,by:4) {
-            let color=NSColor(srgbRed:CGFloat(data[i])/255,green:CGFloat(data[i+1])/255,blue:CGFloat(data[i+2])/255,alpha:1)
-            var h:CGFloat=0,s:CGFloat=0,b:CGFloat=0,a:CGFloat=0;color.getHue(&h,saturation:&s,brightness:&b,alpha:&a)
-            count+=1
-            guard s>0.2,b>0.2 else { continue }
-            let w=Double(s*b);x+=cos(Double(h)*2 * .pi)*w;y+=sin(Double(h)*2 * .pi)*w;weight+=w;saturation+=Double(s)
-        }
-        guard weight>count*0.04 else { return nil }
-        var hue=atan2(y,x)/(2 * .pi);if hue<0 { hue+=1 }
-        return (hue,saturation/max(1,weight/0.5))
-    }
     func chooseColours(_ mood:SongColours) { colours=mood;showNote("Colours: \(mood.name)") }
-    func previousVisual() { visual=(visual+Self.visuals-1) % Self.visuals;showNote(AudioVisual.names[visual]) }
+    func previousVisual() { selectVisual(visual.advanced(by:-1));showNote(visual.name) }
 
     // MARK: Zoom
 
@@ -452,7 +429,7 @@ private final class CachedPicture {
         let current=UUID();generation=current
         guard let item else { return }
         let cancel=CancellationToken();token=cancel
-        title=item.url.deletingPathExtension().lastPathComponent;artist="";artwork=nil;coverTone=nil;failure=nil;duration=0;clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();preparing=false
+        title=item.url.deletingPathExtension().lastPathComponent;artist="";artwork=nil;failure=nil;duration=0;clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();preparing=false
         zoom=ZoomTransform()
         switch item.kind {
         case .photo:
@@ -539,12 +516,13 @@ private final class CachedPicture {
                 guard generation == current,!cancel.isCancelled else { return }
                 if let length=try? await asset.load(.duration).seconds,length.isFinite,generation == current { duration=length }
                 if item.kind == .audio {
+                    let analysis=Task.detached(priority:.utility) {
+                        try await NativeMedia.songAnalysis(url,isCancelled:{ cancel.isCancelled })
+                    }
                     await readTags(asset,duration:duration,current:current)
-                    let found=(try? await Task.detached(priority:.utility) { () -> ([Float],Rhythm) in
-                        let wave=try await NativeMedia.waveform(url,bins:4000,isCancelled:{ cancel.isCancelled })
-                        return (wave.peaks,Rhythm(energy:wave.energy))
-                    }.value) ?? ([],Rhythm())
-                    if generation == current { peaks=found.0;rhythm=found.1 }
+                    if let found=try? await analysis.value,generation == current,!cancel.isCancelled {
+                        peaks=found.peaks;rhythm=found.rhythm;classicAudio=found.classicAudio
+                    }
                 }
             }
         }
@@ -555,8 +533,8 @@ private final class CachedPicture {
         generation=UUID()
         fullPictureTask?.cancel();fullPictureTask=nil;fullPictureURL=nil
         dropPlayer()
-        image=nil;preparing=false;failure=nil;title="";artist="";artwork=nil;coverTone=nil;duration=0
-        clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();zoom=ZoomTransform()
+        image=nil;preparing=false;failure=nil;title="";artist="";artwork=nil;duration=0
+        clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();classicAudio=ClassicAudio();zoom=ZoomTransform()
         noteTask?.cancel();noteTask=nil;jumpNote=nil
     }
     /// The player plays up to 100 %; the boost adds the rest. The boost is added to an item only when it is first needed.
@@ -595,7 +573,7 @@ private final class CachedPicture {
         guard generation == current else { return }
         if let newTitle { title=newTitle }
         if let newArtist { artist=newArtist }
-        if let newArtwork { artwork=newArtwork;coverTone=Self.mainTone(of:newArtwork) }
+        if let newArtwork { artwork=newArtwork }
         // The current song is already read here; the playlist can use the same details.
         var entry=info[url] ?? ItemInfo()
         if let newTitle { entry.title=newTitle }
@@ -716,6 +694,7 @@ private final class CachedPicture {
 
 struct MediaPlayerView:View {
     @StateObject var model:PlayerModel
+    @Environment(\.colorScheme) private var colorScheme
     /// The control bar works like the Dock: hidden until the pointer comes to the bottom of the stage.
     @State private var controlsShown=false
     @State private var overControls=false
@@ -729,7 +708,7 @@ struct MediaPlayerView:View {
     @State private var resizing=false
     @State private var dropTarget=false
     @State private var volumeShown=false
-    /// The arrows at the sides of a song view. They show while the mouse moves and fade a moment after it stops.
+    /// The arrows and title of a song view. They fade a moment after the pointer stops.
     @State private var arrowsShown=false
     @State private var overArrow=false
     @State private var arrowTask:Task<Void,Never>?
@@ -749,8 +728,13 @@ struct MediaPlayerView:View {
                 }
                 content.contentShape(Rectangle())
                     .background(GeometryReader { proxy in Color.clear.onAppear { model.stageFrame=proxy.frame(in:.global) }.onChange(of:proxy.frame(in:.global)) { model.stageFrame=$0 } })
-                    .onTapGesture(count:2) { NSApp.keyWindow?.toggleFullScreen(nil) }
-                    .onTapGesture(count:1) { NSApp.keyWindow?.makeFirstResponder(nil);if model.item?.kind == .audio { model.nextVisual() } }
+                    .onTapGesture(count: 2) {
+                        if !dismissSidePanels() { NSApp.keyWindow?.toggleFullScreen(nil) }
+                    }
+                    .onTapGesture(count: 1) {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                        if !dismissSidePanels(), model.item?.kind == .audio { model.nextVisual() }
+                    }
                     // A zoomed picture follows a drag.
                     .gesture(DragGesture(minimumDistance:2).onChanged { drag in
                         let step=CGSize(width:drag.translation.width-dragSoFar.width,height:drag.translation.height-dragSoFar.height)
@@ -774,6 +758,26 @@ struct MediaPlayerView:View {
                         .opacity(arrowsShown ? 1:0).allowsHitTesting(arrowsShown)
                 }
             }.frame(minWidth:0,maxWidth:.infinity).clipped()
+            .overlay(alignment: .top) {
+                if model.item?.kind == .audio, !model.title.isEmpty {
+                    Text(verbatim: model.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(.black.opacity(0.66), in: Capsule())
+                        .frame(maxWidth: 520)
+                        .padding(.horizontal, model.listShown || model.settingsShown ? 12 : 84)
+                        .frame(maxWidth: .infinity)
+                        .padding(.leading, model.listShown ? listWidth + Self.panelGap : 0)
+                        .padding(.trailing, model.settingsShown ? Self.settingsWidth + Self.panelGap : 0)
+                        .padding(.top, 16)
+                        .opacity(arrowsShown ? 1 : 0)
+                        .accessibilityHidden(!arrowsShown)
+                        .allowsHitTesting(false)
+                }
+            }
             // The bar shows while the pointer is in the bottom strip of the stage, like the Dock.
             .onContinuousHover(coordinateSpace:.local) { phase in
                 if case .active(let point)=phase { nearBar=point.y>model.stageFrame.height-Self.barZone;showArrows() } else { nearBar=false;hideArrows() }
@@ -782,9 +786,9 @@ struct MediaPlayerView:View {
             // The playlist and Settings float over the picture like curtains: they slide in from their side and
             // cover it, and nothing under them moves. They end above the control bar, so the bar stays in sight.
             HStack(alignment:.top,spacing:0) {
-                if model.listShown { playlist.modifier(FloatingPanel()).frame(width:listWidth).transition(.move(edge:.leading).combined(with:.opacity)) }
+                if model.listShown { playlist.modifier(SidePanelSurface()).frame(width:listWidth).transition(.move(edge:.leading)) }
                 Spacer(minLength:0)
-                if model.settingsShown { settingsPanel.modifier(FloatingPanel()).frame(width:Self.settingsWidth).transition(.move(edge:.trailing).combined(with:.opacity)) }
+                if model.settingsShown { settingsPanel.modifier(SidePanelSurface()).frame(width:Self.settingsWidth).transition(.move(edge:.trailing)) }
             }
             .padding(.horizontal,Self.panelGap).padding(.top,Self.panelGap).padding(.bottom,Self.panelBottom)
             VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
@@ -840,19 +844,21 @@ struct MediaPlayerView:View {
         // Every control keeps its place for photos, videos and songs: the slim time row is always there
         // (hidden for photos), and the two sides share the width equally so the middle stays centered.
         let timed=model.item.map { $0.kind != .photo } == true && model.duration>0
+        let isAudio=model.item?.kind == .audio
+        let labelColor:Color=isAudio ? .white:.primary
         // A button with nothing to do is greyed out and does not react: one item has no previous or next.
         // Shuffle is in Settings › General.
         let canStep=model.navigator.place.count>1
         return VStack(spacing:4) {
             if timed {
-                PlaybackTimeRow(clock:model.clock,duration:model.duration,seek:{ model.seek($0) })
+                PlaybackTimeRow(clock:model.clock,duration:model.duration,labelColor:labelColor,seek:{ model.seek($0) })
             } else {
                 Color.clear.frame(height:22)
             }
             HStack(spacing:0) {
                 HStack(spacing:6) {
                     toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
-                    Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(.primary.opacity(0.85)).padding(.leading,4)
+                    Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(labelColor.opacity(0.85)).padding(.leading,4)
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 HStack(spacing:10) {
                     Button { model.previous() } label:{ Image(systemName:"backward.fill").font(.system(size:18)).frame(width:42,height:34) }
@@ -869,10 +875,11 @@ struct MediaPlayerView:View {
             }.buttonStyle(PlayerButtonStyle())
         }
         .padding(.horizontal,12).padding(.top,10).padding(.bottom,6)
-        .modifier(ClearGlass(radius:18))
+        .modifier(ClearGlass(radius:18,backing:isAudio ? .black.opacity(0.66):.clear))
         .onHover { overControls=$0;updateBar() }
         .frame(maxWidth:680)
         .padding(.horizontal,20).padding(.bottom,18)
+        .environment(\.colorScheme,isAudio ? .dark:colorScheme)
     }
     /// The items in the selection, with a filter. A click plays an item.
     /// Settings, on the right side: the same pages as the playlist's look, closed with × or Esc.
@@ -965,6 +972,14 @@ struct MediaPlayerView:View {
         }
         clampListWidth()
     }
+
+    private func dismissSidePanels() -> Bool {
+        guard model.listShown || model.settingsShown else { return false }
+        model.listShown = false
+        model.settingsShown = false
+        return true
+    }
+
     /// Adds photos, videos, music or folders to the end of the list.
     func chooseFiles() {
         let panel=NSOpenPanel();panel.canChooseFiles=true;panel.canChooseDirectories=true;panel.allowsMultipleSelection=true
@@ -1016,7 +1031,7 @@ struct MediaPlayerView:View {
     func viewArrow(_ symbol:String,help:String,action:@escaping ()->Void)->some View {
         Button { action();showArrows() } label:{
             Image(systemName:symbol).font(.system(size:20,weight:.light)).foregroundStyle(.primary.opacity(0.75))
-                .frame(width:46,height:46).background(Color.primary.opacity(0.08),in:Circle())
+                .frame(width:46,height:46).background(Color.black.opacity(0.46),in:Circle())
                 .contentShape(Circle())
         }.buttonStyle(.plain).help(help).accessibilityLabel(help)
             .onHover { inside in overArrow=inside;if !inside { showArrows() } }
@@ -1103,13 +1118,14 @@ struct MediaPlayerView:View {
 struct PlaybackTimeRow:View {
     @ObservedObject var clock:PlaybackClock
     let duration:Double
+    let labelColor:Color
     let seek:(Double)->Void
     var body:some View {
         HStack(spacing:10) {
-            Text(verbatim:clockText(clock.time)).frame(minWidth:40,alignment:.trailing)
+            Text(verbatim:clockText(clock.time)).foregroundStyle(labelColor.opacity(0.8)).frame(minWidth:40,alignment:.trailing)
             Slider(value:Binding(get:{ min(clock.time,duration) },set:seek),in:0...max(0.1,duration)).controlSize(.regular)
-            Text(verbatim:clockText(duration)).frame(minWidth:40,alignment:.leading)
-        }.font(.system(size:12,weight:.semibold).monospacedDigit()).foregroundStyle(.primary.opacity(0.8)).frame(height:22).padding(.horizontal,6)
+            Text(verbatim:clockText(duration)).foregroundStyle(labelColor.opacity(0.8)).frame(minWidth:40,alignment:.leading)
+        }.font(.system(size:12,weight:.semibold).monospacedDigit()).frame(height:22).padding(.horizontal,6)
     }
     func clockText(_ seconds:Double)->String {
         let s=Int(max(0,seconds))
@@ -1504,15 +1520,17 @@ struct PlayerButtonStyle:ButtonStyle {
 /// On macOS 26 and later this is the system's own glass; before, a thin blur with a light sheen.
 struct ClearGlass:ViewModifier {
     let radius:CGFloat
+    var backing:Color = .clear
     @Environment(\.colorScheme) private var scheme
     func body(content:Content)->some View {
         let shape=RoundedRectangle(cornerRadius:radius,style:.continuous)
         if #available(macOS 26.0,*) {
-            content.glassEffect(.regular,in:shape)
+            content.background(backing,in:shape).glassEffect(.regular,in:shape)
         } else {
             content
                 .background {
                     shape.fill(.ultraThinMaterial)
+                        .overlay(shape.fill(backing))
                         .overlay(shape.fill(LinearGradient(colors:[.white.opacity(scheme == .dark ? 0.08:0.30),.white.opacity(scheme == .dark ? 0.02:0.08)],startPoint:.top,endPoint:.bottom)))
                 }
                 .overlay(shape.strokeBorder(LinearGradient(colors:[.white.opacity(scheme == .dark ? 0.28:0.70),.white.opacity(0.08)],startPoint:.top,endPoint:.bottom),lineWidth:0.75))
@@ -1521,19 +1539,31 @@ struct ClearGlass:ViewModifier {
     }
 }
 
-/// A floating panel: a card with round corners over the picture, in frosted glass with a soft shadow.
-/// On macOS 26 and later it is the system's glass, the same as the control bar.
-struct FloatingPanel:ViewModifier {
+/// An opaque card that follows the selected appearance independently of the picture behind it.
+struct SidePanelSurface:ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @AppStorage(PanelAppearance.key) private var appearance=PanelAppearance.system
+
     func body(content:Content)->some View {
         let shape=RoundedRectangle(cornerRadius:16,style:.continuous)
-        if #available(macOS 26.0,*) {
-            content.clipShape(shape).glassEffect(.regular,in:shape)
-        } else {
-            content.clipShape(shape)
-                .background(shape.fill(.regularMaterial))
-                .overlay(shape.strokeBorder(LinearGradient(colors:[.white.opacity(scheme == .dark ? 0.22:0.6),.white.opacity(0.06)],startPoint:.top,endPoint:.bottom),lineWidth:0.75))
-                .shadow(color:.black.opacity(0.18),radius:22,y:8)
+        let surface:Color
+        let panelScheme:ColorScheme
+        switch appearance {
+        case .system:
+            surface=Color(nsColor:.windowBackgroundColor)
+            panelScheme=scheme
+        case .white:
+            surface = .white
+            panelScheme = .light
+        case .black:
+            surface = .black
+            panelScheme = .dark
         }
+        return content
+            .background(surface,in:shape)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(panelScheme == .dark ? .white.opacity(0.17):.black.opacity(0.10),lineWidth:1))
+            .shadow(color:.black.opacity(0.19),radius:18,y:7)
+            .environment(\.colorScheme,panelScheme)
     }
 }

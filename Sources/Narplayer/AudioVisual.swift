@@ -1,40 +1,68 @@
 import SwiftUI
 import NarplayerCore
 
-/// What the player shows for a song: the cover picture, eight calm moving views, or a black screen.
-/// The views use one of three colour moods (see SongColours), so they suit quiet and lively music alike.
-/// The moving views are slow and soft. They follow the song's loudness averaged over a couple of
-/// seconds, so they swell and settle with the music instead of jumping at every beat.
-/// A click on the view, or the side arrows, move between them.
-struct AudioVisual:View {
-    @ObservedObject var model:PlayerModel
-    @ObservedObject var clock:PlaybackClock
-    /// The views in order. 0 is the cover picture; the last one is a black screen.
-    static let names=["Cover","Ocean","Silk","Breath","Aurora","Horizon","Clouds","Pond","Lights","Dark"]
-    var body:some View {
-        switch model.visual {
-        case 0: picture
-        case Self.names.count-1: Color.black
+enum SongScene: Int, CaseIterable {
+    // Raw values are saved in preferences. Dark keeps its old value and stays last in the picker.
+    case cover = 0, ocean = 1, silk = 2, breath = 3, aurora = 4, horizon = 5
+    case clouds = 6, pond = 7, lights = 8, prism = 10, flux = 11
+    case spectrum = 12, oscilloscope = 13, tunnel = 14, songMap = 15, dark = 9
+
+    var name: String { self == .songMap ? "Song Map" : String(describing: self).capitalized }
+    static let defaultScene: Self = .prism
+    static var animated: [Self] { allCases.filter { $0 != .cover && $0 != .dark } }
+
+    func advanced(by offset: Int) -> Self {
+        let scenes = Self.allCases
+        let index = scenes.firstIndex(of: self) ?? 0
+        return scenes[(index + offset % scenes.count + scenes.count) % scenes.count]
+    }
+}
+
+/// The cover, the music-reactive scenes, or a dark screen.
+struct AudioVisual: View {
+    @ObservedObject var model: PlayerModel
+    @ObservedObject var clock: PlaybackClock
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let scene = model.visual
+        switch scene {
+        case .cover:
+            picture
+        case .dark:
+            Color.black
         default:
-            // When the song pauses, the view stays still where it is.
-            TimelineView(.animation(minimumInterval:1.0/30.0,paused:!clock.playing)) { timeline in
-                Canvas { context,size in draw(context,size,time:timeline.date.timeIntervalSinceReferenceDate) }
+            // Playback already supplies a 30 Hz clock. A paused or stalled song holds its frame.
+            let seconds = reduceMotion ? 0 : clock.time
+            let motion = reduceMotion ? Rhythm.Motion(level: 0.22) : model.rhythm.motion(at: seconds)
+            Canvas { context, size in
+                guard size.width > 0, size.height > 0 else { return }
+                let ink = Ink(palette: model.palette, mood: model.colours)
+                switch scene {
+                case .ocean: ocean(context, size, ink, motion)
+                case .silk: silk(context, size, ink, motion)
+                case .breath: breath(context, size, ink, motion)
+                case .aurora: aurora(context, size, ink, motion)
+                case .horizon: horizon(context, size, ink, motion, seconds: seconds)
+                case .clouds: clouds(context, size, ink, motion)
+                case .pond: pond(context, size, ink, motion, seconds: seconds)
+                case .lights: lights(context, size, ink, motion)
+                case .prism: prism(context, size, ink, motion)
+                case .flux: flux(context, size, ink, motion)
+                case .spectrum:
+                    spectrum(context, size, ink, model.classicAudio.spectrum(at: seconds), motion)
+                case .oscilloscope:
+                    oscilloscope(context, size, ink, model.classicAudio.waveform(at: seconds), motion)
+                case .tunnel: tunnel(context, size, ink, motion, seconds: seconds)
+                case .songMap: songMap(context, size, ink, motion, seconds: seconds)
+                case .cover, .dark: return
+                }
+                vignette(context, size, ink)
             }
         }
     }
-    private func draw(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        switch model.visual {
-        case 1: ocean(context,size,time:time)
-        case 2: silk(context,size,time:time)
-        case 3: breath(context,size,time:time)
-        case 4: aurora(context,size,time:time)
-        case 5: horizon(context,size,time:time)
-        case 6: clouds(context,size,time:time)
-        case 7: pond(context,size,time:time)
-        default: lights(context,size,time:time)
-        }
-    }
-    var picture:some View {
+
+    private var picture: some View {
         VStack(spacing:18) {
             ZStack {
                 RoundedRectangle(cornerRadius:20,style:.continuous).fill(Color.white.opacity(0.08))
@@ -48,280 +76,570 @@ struct AudioVisual:View {
         }.padding(.bottom,80)
     }
 
-    // MARK: Calm loudness
+    struct Ink {
+        let palette: SongPalette
+        let mood: SongColours
 
-    /// The playhead in energy steps.
-    var step:Double {
-        let count=model.rhythm.energy.count
-        guard count>0,model.duration>0 else { return 0 }
-        return min(Double(count-1),max(0,clock.time/model.duration*Double(count)))
-    }
-    /// The length of one step in seconds.
-    var stepSeconds:Double { model.rhythm.energy.isEmpty ? 0.05:max(0.005,model.duration/Double(model.rhythm.energy.count)) }
-    /// Loudness from 0 to 1 near the playhead (`offset` seconds away), averaged over about `seconds`
-    /// on each side with soft weights, so it rises and falls slowly. Square root makes quiet parts visible.
-    func calm(_ seconds:Double=1.5,at offset:Double=0)->CGFloat {
-        let values=model.rhythm.energy
-        guard !values.isEmpty else { return 0.4 }
-        let span=max(1,Int(seconds/stepSeconds)),center=Int(step+offset/stepSeconds)
-        let low=max(0,center-span),high=min(values.count-1,center+span)
-        guard low <= high else { return 0 }
-        var sum:Float=0,weights:Float=0
-        for i in low...high {
-            let w=1-Float(abs(i-center))/Float(span+1)
-            sum+=values[i]*w;weights+=w
-        }
-        return CGFloat(sqrt(max(0,sum/max(weights,0.0001))))
-    }
+        var tide: Color { color(0.53, 0.57, 0.71) }
+        var aqua: Color { color(0.46, 0.48, 0.91) }
+        var blue: Color { color(0.58, 0.52, 0.82) }
+        var lilac: Color { color(0.73, 0.39, 0.89) }
+        var rose: Color { color(0.99, 0.43, 0.95) }
+        var gold: Color { color(0.095, 0.47, 0.99) }
+        var mist: Color { color(0.105, 0.075, 1) }
 
-    // MARK: Colours
-
-    /// Dawn skies, sea and mist, in the chosen colour family (see SongPalette). How strong they are depends on the colour mood (see SongColours).
-    /// Every colour goes through the chosen mood, keeping its own hue so it stays clean:
-    /// Soft lifts it to a light, gentle pastel; Night makes it deep and quiet; Bright keeps it as it is.
-    func rgb(_ r:Double,_ g:Double,_ b:Double)->Color {
-        let high=max(r,g,b),low=min(r,g,b),range=high-low
-        var hue=0.0
-        if range>0 {
-            if high == r { hue=((g-b)/range).truncatingRemainder(dividingBy:6) }
-            else if high == g { hue=(b-r)/range+2 }
-            else { hue=(r-g)/range+4 }
-            hue=(hue/6+1).truncatingRemainder(dividingBy:1)
-        }
-        let family=model.palette.map(hue:hue,saturation:high>0 ? range/high:0,cover:model.coverTone)
-        let mood=model.colours.tone
-        return Color(hue:family.hue,saturation:min(1,family.saturation*mood.saturation),brightness:min(1,mood.floor+high*mood.scale))
-    }
-    var mist:Color { rgb(0.88,0.90,0.98) }
-    var sky:Color { rgb(0.62,0.80,0.96) }
-    var sea:Color { rgb(0.40,0.66,0.88) }
-    var seafoam:Color { rgb(0.52,0.84,0.82) }
-    var lagoon:Color { rgb(0.26,0.56,0.66) }
-    var lavender:Color { rgb(0.78,0.72,0.97) }
-    var peach:Color { rgb(1.0,0.80,0.68) }
-    var blush:Color { rgb(0.96,0.66,0.74) }
-    var mint:Color { rgb(0.55,0.95,0.78) }
-
-    /// The sky behind a view: a gentle gradient from top to bottom.
-    private func background(_ context:GraphicsContext,_ size:CGSize,_ top:Color,_ bottom:Color) {
-        context.fill(Path(CGRect(origin:.zero,size:size)),with:.linearGradient(Gradient(colors:[top,bottom]),startPoint:.zero,endPoint:CGPoint(x:0,y:size.height)))
-    }
-    /// A smooth wave across the width: two slow sines on top of each other.
-    private func wave(_ x:CGFloat,_ width:CGFloat,time:Double,seed:Double,speed:Double)->CGFloat {
-        let u=Double(x/max(1,width))*2 * .pi
-        return CGFloat(0.62*sin(u*1.1+time*speed+seed)+0.38*sin(u*2.3-time*speed*0.7+seed*1.7))
-    }
-    private func circle(_ center:CGPoint,_ radius:CGFloat)->Path { Path(ellipseIn:CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2)) }
-    /// A soft round light that fades out at its edge.
-    private func glow(_ context:GraphicsContext,_ center:CGPoint,_ radius:CGFloat,_ color:Color,_ strength:Double) {
-        context.fill(circle(center,radius),with:.radialGradient(Gradient(colors:[color.opacity(strength),color.opacity(strength*0.45),color.opacity(0)]),center:center,startRadius:0,endRadius:radius))
-    }
-
-    // MARK: Views
-
-    /// Layers of slow waves under a dawn sky. They rise a little in the loud parts.
-    func ocean(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        background(context,size,rgb(0.50,0.56,0.80),rgb(0.80,0.74,0.86))
-        glow(context,CGPoint(x:size.width*0.72,y:size.height*0.36),min(size.width,size.height)*0.35,peach,0.55)
-        let loud=calm(2),colors=[mist,sky,seafoam,sea,lagoon]
-        for layer in 0..<5 {
-            let depth=CGFloat(layer)/4
-            let base=size.height*(0.46+0.1*depth)
-            let amplitude=size.height*(0.025+0.06*loud)*(0.7+0.5*depth)
-            var path=Path()
-            path.move(to:CGPoint(x:0,y:size.height))
-            for x in stride(from:CGFloat(0),through:size.width+4,by:4) {
-                path.addLine(to:CGPoint(x:x,y:base+amplitude*wave(x,size.width,time:time,seed:Double(layer)*1.9,speed:0.16+0.05*Double(layer))))
-            }
-            path.addLine(to:CGPoint(x:size.width,y:size.height));path.closeSubpath()
-            let color=colors[layer]
-            context.fill(path,with:.linearGradient(Gradient(colors:[color.opacity(0.55+0.1*Double(depth)),lagoon.opacity(0.85)]),startPoint:CGPoint(x:0,y:base-amplitude),endPoint:CGPoint(x:0,y:size.height)))
-        }
-    }
-    /// Thin lines that float across a lavender evening like silk in the wind.
-    func silk(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        background(context,size,rgb(0.40,0.42,0.68),rgb(0.66,0.58,0.78))
-        let loud=calm(1.5),lines=11,mid=size.height/2
-        let shading=GraphicsContext.Shading.linearGradient(Gradient(colors:[sky.opacity(0),sky,mist,peach,blush.opacity(0)]),startPoint:.zero,endPoint:CGPoint(x:size.width,y:0))
-        for line in 0..<lines {
-            let spread=CGFloat(line)/CGFloat(lines-1)-0.5
-            var path=Path()
-            for x in stride(from:CGFloat(0),through:size.width+3,by:3) {
-                let t=Double(x/size.width),envelope=CGFloat(sin(t * .pi))
-                let y=mid+spread*size.height*0.12+envelope*size.height*(0.06+0.12*loud)*wave(x,size.width,time:time,seed:Double(line)*0.45,speed:0.22)
-                if x == 0 { path.move(to:CGPoint(x:x,y:y)) } else { path.addLine(to:CGPoint(x:x,y:y)) }
-            }
-            context.stroke(path,with:.color(mist.opacity(0.10)),lineWidth:8)
-            var thin=context;thin.opacity=0.55+0.4*Double(1-abs(spread)*2)
-            thin.stroke(path,with:shading,lineWidth:1.6)
-        }
-    }
-    /// A warm light that breathes slowly in the middle, with soft ripples drifting outward.
-    func breath(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        background(context,size,rgb(0.36,0.44,0.70),rgb(0.62,0.56,0.78))
-        let loud=calm(2.5),side=min(size.width,size.height),center=CGPoint(x:size.width/2,y:size.height/2)
-        for ripple in 0..<5 {
-            let progress=(time/16+Double(ripple)/5).truncatingRemainder(dividingBy:1)
-            let radius=side*(0.14+CGFloat(progress)*0.5)
-            context.stroke(circle(center,radius),with:.color(mist.opacity(pow(1-progress,2)*0.45)),lineWidth:2)
-        }
-        // In for about five seconds, out for about five: a slow breath.
-        let breathing=CGFloat(sin(time*2 * .pi/10))
-        let radius=side*(0.17+0.025*breathing+0.07*loud)
-        glow(context,center,radius*2,lavender,0.45)
-        glow(context,center,radius,peach,0.95)
-    }
-    /// Bright curtains of light that drift across a clear night sky.
-    func aurora(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        background(context,size,rgb(0.10,0.20,0.36),rgb(0.20,0.36,0.50))
-        // A few stars that twinkle slowly.
-        for star in 0..<70 {
-            let x=size.width*CGFloat(seeded(star,1)),y=size.height*CGFloat(seeded(star,2))*0.9
-            let shine=0.25+0.35*(0.5+0.5*sin(time*0.4+seeded(star,3)*6.3))
-            let r:CGFloat=seeded(star,4)>0.85 ? 1.5:0.9
-            context.fill(circle(CGPoint(x:x,y:y),r),with:.color(.white.opacity(shine)))
-        }
-        let loud=calm(2.5)
-        var light=context;if model.colours == .bright { light.blendMode = .plusLighter }
-        for (index,color) in [mint,sky,lavender].enumerated() {
-            let base=size.height*(0.32+0.08*CGFloat(index))
-            let tall=size.height*(0.16+0.10*loud)
-            var path=Path(),points:[CGPoint]=[]
-            for x in stride(from:CGFloat(0),through:size.width+6,by:6) {
-                points.append(CGPoint(x:x,y:base+size.height*0.07*wave(x,size.width,time:time,seed:Double(index)*2.1,speed:0.07+0.02*Double(index))))
-            }
-            path.move(to:CGPoint(x:points[0].x,y:points[0].y-tall))
-            for p in points { path.addLine(to:CGPoint(x:p.x,y:p.y-tall)) }
-            for p in points.reversed() { path.addLine(to:CGPoint(x:p.x,y:p.y+tall*0.25)) }
-            path.closeSubpath()
-            light.fill(path,with:.linearGradient(Gradient(stops:[.init(color:color.opacity(0),location:0),.init(color:color.opacity(0.34+0.14*Double(loud)),location:0.78),.init(color:color.opacity(0),location:1)]),startPoint:CGPoint(x:0,y:base-tall-size.height*0.07),endPoint:CGPoint(x:0,y:base+tall*0.25+size.height*0.07)))
-        }
-    }
-    /// The song as a soft landscape at sunset that drifts slowly past: the hills are its loud and quiet
-    /// parts, about twenty seconds each side of now. What has played is peach; what is still to come is blue.
-    func horizon(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        background(context,size,rgb(0.44,0.50,0.76),rgb(0.92,0.74,0.74))
-        let mid=size.height*0.58,reach=20.0,spacing:CGFloat=10,tallest=size.height*0.32
-        var top:[CGPoint]=[]
-        for x in stride(from:CGFloat(0),through:size.width+spacing,by:spacing) {
-            let seconds=(Double(x/size.width)-0.5)*2*reach
-            // A power curve gives the hills more shape in songs that stay loud.
-            let height=0.06+0.94*pow(calm(1.1,at:seconds),2.5)
-            let ripple=CGFloat(0.015*sin(Double(x)*0.012+time*0.25))
-            top.append(CGPoint(x:x,y:mid-tallest*(height+ripple)))
-        }
-        var ridge=Path(),hills=Path()
-        ridge.move(to:top[0]);hills.move(to:CGPoint(x:0,y:mid));hills.addLine(to:top[0])
-        for i in 1..<top.count {
-            // Through the middle of each pair of points: a smooth curve without corners.
-            let middle=CGPoint(x:(top[i-1].x+top[i].x)/2,y:(top[i-1].y+top[i].y)/2)
-            ridge.addQuadCurve(to:middle,control:top[i-1]);hills.addQuadCurve(to:middle,control:top[i-1])
-        }
-        hills.addLine(to:CGPoint(x:size.width,y:mid));hills.closeSubpath()
-        // Still water below the hills.
-        context.fill(Path(CGRect(x:0,y:mid,width:size.width,height:size.height-mid)),with:.linearGradient(Gradient(colors:[sea.opacity(0.75),lagoon]),startPoint:CGPoint(x:0,y:mid),endPoint:CGPoint(x:0,y:size.height)))
-        func paint(_ c:GraphicsContext,fill:Double,line:Double) {
-            for (half,color) in [(0,peach),(1,sky)] {
-                var side=c
-                side.clip(to:Path(CGRect(x:size.width/2*CGFloat(half),y:0,width:size.width/2,height:size.height)))
-                side.fill(hills,with:.linearGradient(Gradient(colors:[color.opacity(fill),color.opacity(fill*0.5)]),startPoint:CGPoint(x:0,y:mid-tallest),endPoint:CGPoint(x:0,y:mid)))
-                side.stroke(ridge,with:.color(mist.opacity(line)),lineWidth:1.5)
+        /// Broad fields of light stay less saturated than the moving shapes.
+        func atmosphere(_ hue: Double, _ saturation: Double, _ brightness: Double) -> Color {
+            let family = palette.map(hue: hue, saturation: saturation)
+            switch mood {
+            case .soft:
+                return Color(hue: family.hue, saturation: family.saturation * 0.87, brightness: brightness)
+            case .night:
+                return Color(hue: family.hue, saturation: min(0.66, family.saturation * 2.2),
+                             brightness: 0.13 + (brightness - 0.54) * 0.45)
+            case .bright:
+                return Color(hue: family.hue, saturation: min(0.51, family.saturation * 1.28),
+                             brightness: min(0.98, brightness + 0.017))
             }
         }
-        paint(context,fill:0.85,line:0.8)
-        // Their reflection, mirrored about the water line and flattened a little.
-        var water=context;water.opacity=0.35
-        water.translateBy(x:0,y:mid*1.6);water.scaleBy(x:1,y:-0.6)
-        paint(water,fill:0.7,line:0.4)
-        // Now: a faint line of light.
-        var now=Path();now.move(to:CGPoint(x:size.width/2,y:mid-tallest*1.2));now.addLine(to:CGPoint(x:size.width/2,y:mid+tallest*0.5))
-        context.stroke(now,with:.linearGradient(Gradient(colors:[.white.opacity(0),.white.opacity(0.6),.white.opacity(0)]),startPoint:CGPoint(x:0,y:mid-tallest*1.2),endPoint:CGPoint(x:0,y:mid+tallest*0.5)),lineWidth:1.2)
+
+        func color(_ hue: Double, _ saturation: Double, _ brightness: Double) -> Color {
+            let family = palette.map(hue: hue, saturation: saturation)
+            let tone = mood.tone
+            return Color(
+                hue: family.hue,
+                saturation: min(1, family.saturation * tone.saturation),
+                brightness: min(1, tone.floor + brightness * tone.scale)
+            )
+        }
+
+        func shade(_ hue: Double, _ saturation: Double, _ brightness: Double) -> Color {
+            let family = palette.map(hue: hue, saturation: saturation)
+            let gain: Double
+            switch mood {
+            case .soft: gain = 1
+            case .night: gain = 0.54
+            case .bright: gain = 1.10
+            }
+            return Color(hue: family.hue, saturation: family.saturation * 0.88, brightness: brightness * gain)
+        }
     }
-    /// Soft clouds that drift slowly across a light blue sky. They swell a little in the loud parts.
-    func clouds(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        background(context,size,rgb(0.42,0.62,0.88),rgb(0.78,0.86,0.95))
-        let loud=calm(3),side=min(size.width,size.height)
-        for cloud in 0..<7 {
-            // Each cloud crosses the sky in one to two minutes, then comes round again.
-            let speed=0.008+0.006*seeded(cloud,1)
-            let across=(seeded(cloud,2)+time*speed).truncatingRemainder(dividingBy:1)
-            let center=CGPoint(x:-size.width*0.25+CGFloat(across)*size.width*1.5,y:size.height*CGFloat(0.12+0.6*seeded(cloud,3)))
-            let scale=side*CGFloat(0.10+0.08*seeded(cloud,4))*(1+0.12*loud)
-            // A cloud is a few soft puffs side by side.
-            for puff in 0..<5 {
-                let dx=CGFloat(puff-2)*scale*0.55,dy=CGFloat(sin(Double(puff)*1.7+Double(cloud)))*scale*0.18
-                let r=scale*CGFloat(0.7+0.5*seeded(cloud,10+puff))
-                glow(context,CGPoint(x:center.x+dx,y:center.y+dy),r,rgb(1,1,1),0.55)
+
+    func point(_ size: CGSize, _ x: CGFloat, _ y: CGFloat) -> CGPoint {
+        CGPoint(x: size.width * x, y: size.height * y)
+    }
+
+    func background(_ context: GraphicsContext, _ size: CGSize, _ top: Color, _ bottom: Color) {
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
+            Gradient(colors: [top, bottom]), startPoint: .zero, endPoint: point(size, 0.42, 1)
+        ))
+    }
+
+    private func vignette(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink) {
+        let radius = hypot(size.width, size.height) / 2
+        let edge = ink.mood == .night ? Color.black : ink.shade(0.64, 0.28, 0.38)
+        let strength = ink.mood == .night ? 0.43 : 0.17
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .radialGradient(
+            Gradient(stops: [
+                .init(color: .clear, location: 0.44),
+                .init(color: edge.opacity(strength * 0.30), location: 0.78),
+                .init(color: edge.opacity(strength), location: 1)
+            ]),
+            center: point(size, 0.5, 0.47), startRadius: 0, endRadius: radius
+        ))
+    }
+
+    private func ellipse(_ center: CGPoint, _ radius: CGFloat, flatten: CGFloat = 1) -> Path {
+        Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius * flatten,
+                               width: radius * 2, height: radius * flatten * 2))
+    }
+
+    func glow(_ context: GraphicsContext, _ center: CGPoint, _ radius: CGFloat, _ color: Color, _ strength: Double) {
+        context.fill(ellipse(center, radius), with: .radialGradient(
+            Gradient(stops: [
+                .init(color: color.opacity(strength), location: 0),
+                .init(color: color.opacity(strength * 0.28), location: 0.48),
+                .init(color: color.opacity(0), location: 1)
+            ]),
+            center: center, startRadius: 0, endRadius: radius
+        ))
+    }
+
+    private func wave(_ x: Double, _ phase: Double, _ seed: Double) -> Double {
+        0.72 * sin(x * 6.1 + phase + seed) + 0.28 * sin(x * 12.8 - phase * 0.62 + seed * 1.7)
+    }
+
+    private func trace(_ size: CGSize, samples: Int = 100, height: (Double) -> CGFloat) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: height(0)))
+        for i in 1...samples {
+            let x = Double(i) / Double(samples)
+            path.addLine(to: CGPoint(x: x * size.width, y: height(x)))
+        }
+        return path
+    }
+
+    private func below(_ path: Path, _ size: CGSize, to bottom: CGFloat) -> Path {
+        var fill = path
+        fill.addLine(to: CGPoint(x: size.width, y: bottom))
+        fill.addLine(to: CGPoint(x: 0, y: bottom))
+        fill.closeSubpath()
+        return fill
+    }
+
+    private func ocean(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink, _ motion: Rhythm.Motion) {
+        background(context, size, ink.atmosphere(0.55, 0.19, 0.91), ink.atmosphere(0.090, 0.19, 0.97))
+        let side = min(size.width, size.height)
+        let sun = point(size, 0.68, 0.34)
+        glow(context, sun, side * 0.66, ink.mist, 0.45 + 0.14 * motion.level)
+        glow(context, sun, side * 0.135, ink.gold, 0.34 + 0.18 * motion.pulse)
+        let rim = side * 0.045
+        context.fill(ellipse(sun, rim), with: .linearGradient(
+            Gradient(colors: [ink.mist, ink.mist.opacity(0.65), ink.gold.opacity(0.36)]),
+            startPoint: CGPoint(x: sun.x, y: sun.y - rim), endPoint: CGPoint(x: sun.x, y: sun.y + rim)
+        ))
+        let waterColours = [ink.color(0.56, 0.34, 0.83), ink.blue, ink.aqua, ink.tide]
+        for (index, color) in waterColours.enumerated() {
+            let layer = Double(index)
+            let base = size.height * (0.50 + layer * 0.092)
+            let lift = size.height * (0.024 + 0.067 * motion.level + 0.038 * motion.pulse) * (0.6 + layer * 0.16)
+            func surface(_ x: Double) -> CGFloat {
+                base + lift * wave(x, motion.drift * (0.22 + 0.06 * layer), 2.4 + layer * 1.62)
+            }
+            let ridge = trace(size, height: surface)
+            let water = below(ridge, size, to: size.height)
+            context.fill(water, with: .linearGradient(
+                Gradient(colors: [color.opacity(0.94), ink.shade(0.54, 0.61, 0.48)]),
+                startPoint: CGPoint(x: 0, y: base - lift), endPoint: CGPoint(x: 0, y: base + size.height * 0.31)
+            ))
+            var shimmer = context
+            shimmer.clip(to: water)
+            let reflectedSun = CGPoint(x: sun.x, y: surface(0.68))
+            glow(shimmer, reflectedSun, side * (0.18 + 0.045 * layer), ink.mist, 0.30 + 0.19 * motion.pulse)
+            for glint in 0..<4 {
+                let center = 0.68 + 0.16 * (seeded(glint, index + 16) - 0.5)
+                let extent = 0.018 + 0.019 * seeded(glint, index + 22)
+                let depth = side * (0.012 + 0.015 * Double(glint))
+                let left = CGPoint(x: size.width * (center - extent), y: surface(center - extent) + depth)
+                let right = CGPoint(x: size.width * (center + extent), y: surface(center + extent) + depth)
+                var glimmer = Path()
+                glimmer.move(to: left)
+                glimmer.addQuadCurve(to: right, control: CGPoint(x: size.width * center, y: surface(center) + depth))
+                shimmer.stroke(glimmer, with: .linearGradient(
+                    Gradient(colors: [.clear, ink.mist.opacity(0.33 + 0.19 * motion.pulse), .clear]),
+                    startPoint: left, endPoint: right
+                ), lineWidth: 0.9)
+            }
+            context.stroke(ridge, with: .linearGradient(
+                Gradient(colors: [.clear, ink.mist.opacity(0.43 + 0.23 * motion.pulse), .clear]),
+                startPoint: .zero, endPoint: point(size, 1, 0)
+            ), lineWidth: 0.9)
+        }
+    }
+
+    private func silk(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink, _ motion: Rhythm.Motion) {
+        background(context, size, ink.atmosphere(0.095, 0.12, 0.95), ink.atmosphere(0.91, 0.19, 0.84))
+        let side = min(size.width, size.height)
+        glow(context, point(size, 0.31, 0.37), side * 0.60, ink.mist, 0.34 + 0.11 * motion.level)
+        glow(context, point(size, 0.68, 0.60), side * 0.62, ink.lilac, 0.22)
+        let spread = size.height * (0.10 + 0.12 * motion.level + 0.055 * motion.pulse)
+        let phase = motion.drift * 0.34
+        func fold(_ x: Double, _ lane: Double) -> CGFloat {
+            let envelope = pow(max(0, sin(x * .pi)), 0.83)
+            let curve = wave(x, phase, 1.42 + lane * 2.1)
+            let drape = sin(x * 5.2 - phase * 0.62) * lane * 0.19
+            return size.height * (0.53 - (x - 0.5) * 0.25 + 0.11 * lane + drape) + spread * envelope * curve
+        }
+        let shine = 0.58 + 0.12 * sin(phase * 0.68)
+        for (index, color) in [ink.color(0.59, 0.48, 0.72), ink.lilac, ink.rose].enumerated() {
+            let lane = Double(index) * 0.34 - 0.54
+            var sheet = trace(size) { x in fold(x, lane) }
+            for sample in (0...100).reversed() {
+                let x = Double(sample) / 100
+                sheet.addLine(to: CGPoint(x: x * size.width, y: fold(x, lane + 0.40)))
+            }
+            sheet.closeSubpath()
+            context.fill(sheet, with: .linearGradient(
+                Gradient(colors: [.clear, color.opacity(0.45), ink.rose.opacity(0.38 + 0.15 * motion.pulse), .clear]),
+                startPoint: .zero, endPoint: point(size, 1, 0)
+            ))
+        }
+        for line in 0..<15 {
+            let lane = Double(line) / 14 - 0.54
+            let ribbon = trace(size) { x in fold(x, lane) }
+            let sheen = 0.39 + 0.20 * motion.pulse + 0.26 * (1 - abs(lane))
+            let gradient = Gradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: ink.color(0.64, 0.51, 0.68).opacity(sheen * 0.72), location: 0.24),
+                .init(color: ink.color(0.86, 0.47, 0.74).opacity(sheen), location: shine - 0.16),
+                .init(color: ink.mist.opacity(sheen), location: shine),
+                .init(color: .clear, location: 1)
+            ])
+            context.stroke(ribbon, with: .color(ink.lilac.opacity(0.025)), lineWidth: 6)
+            context.stroke(ribbon, with: .linearGradient(gradient, startPoint: .zero, endPoint: point(size, 1, 0)), lineWidth: 1)
+        }
+    }
+
+    private func breath(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink, _ motion: Rhythm.Motion) {
+        background(context, size, ink.atmosphere(0.094, 0.16, 0.96), ink.atmosphere(0.45, 0.18, 0.84))
+        let center = point(size, 0.5, 0.48)
+        let side = min(size.width, size.height)
+        let inhale = 0.012 * sin(motion.drift * 0.9)
+        let radius = side * (0.16 + inhale + 0.060 * motion.level + 0.039 * motion.pulse)
+        glow(context, center, radius * 2.8, ink.mist, 0.48 + 0.15 * motion.level)
+        for i in (0..<3).reversed() {
+            let distance = Double(i + 1)
+            let contour = ellipse(center, radius + side * distance * (0.027 + 0.016 * motion.pulse))
+            context.stroke(contour, with: .linearGradient(
+                Gradient(colors: [ink.mist.opacity(0.80 / distance), ink.tide.opacity((0.32 + 0.27 * motion.pulse) / distance)]),
+                startPoint: point(size, 0.46, 0.27), endPoint: point(size, 0.56, 0.71)
+            ), lineWidth: 0.85)
+        }
+        let edge = Gradient(colors: [ink.mist.opacity(0.75), ink.rose.opacity(0.24), ink.lilac.opacity(0.57)])
+        let orb = ellipse(center, radius)
+        let angle = -2.05 + 0.43 * sin(motion.drift * 0.23)
+        let highlight = CGPoint(x: center.x + radius * 0.56 * cos(angle), y: center.y + radius * 0.56 * sin(angle))
+        context.fill(orb, with: .radialGradient(
+            Gradient(colors: [ink.mist, ink.color(0.52, 0.22, 0.83), ink.shade(0.55, 0.49, 0.51)]),
+            center: highlight, startRadius: 0, endRadius: radius * 1.35
+        ))
+        var inside = context
+        inside.clip(to: orb)
+        glow(inside, highlight, radius * 0.95, ink.gold, 0.46 + 0.20 * motion.pulse)
+        glow(inside, CGPoint(x: center.x + radius * 0.42, y: center.y + radius * 0.72), radius * 0.94, ink.rose, 0.55)
+        var caustic = Path()
+        caustic.addArc(center: center, radius: radius * 0.94, startAngle: .radians(angle - 0.43),
+                       endAngle: .radians(angle + 0.58), clockwise: false)
+        let light = ink.mist.opacity(0.65 + 0.23 * motion.pulse)
+        inside.stroke(caustic, with: .linearGradient(
+            Gradient(colors: [.clear, light, .clear]),
+            startPoint: CGPoint(x: center.x - radius, y: center.y), endPoint: CGPoint(x: center.x + radius * 0.2, y: center.y - radius)
+        ), style: StrokeStyle(lineWidth: 1.9, lineCap: .round))
+        context.stroke(orb, with: .linearGradient(edge, startPoint: point(size, 0.35, 0.3), endPoint: point(size, 0.66, 0.64)), lineWidth: 1)
+    }
+
+    private func aurora(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink, _ motion: Rhythm.Motion) {
+        background(context, size, ink.atmosphere(0.65, 0.53, 0.60), ink.atmosphere(0.90, 0.21, 0.87))
+        let side = min(size.width, size.height)
+        let phase = motion.drift * 0.23
+        glow(context, point(size, 0.22, 0.51), side * 0.76, ink.blue, 0.48)
+        glow(context, point(size, 0.80, 0.71), side * 0.62, ink.rose, 0.32)
+        var stars = Path()
+        for star in 0..<90 {
+            let position = point(size, seeded(star, 1), seeded(star, 2) * 0.75)
+            stars.addPath(ellipse(position, 0.35 + pow(seeded(star, 4), 4) * 0.95))
+        }
+        context.fill(stars, with: .linearGradient(
+            Gradient(colors: [ink.mist.opacity(0.76), .clear]), startPoint: .zero, endPoint: point(size, 0, 0.76)
+        ))
+
+        // A curtain is brightest along its folded lower edge. Its fibres dissolve into the sky above.
+        for (index, colour) in [ink.lilac, ink.aqua, ink.color(0.47, 0.35, 1)].enumerated() {
+            let layer = Double(index)
+            let amplitude = 0.09 + 0.09 * motion.level + 0.022 * motion.pulse
+            let length = size.height * (0.25 + 0.15 * motion.level + 0.06 * motion.pulse)
+            func ridge(_ x: Double) -> CGFloat {
+                let fold = x + 0.045 * sin(x * 11 + phase + layer)
+                let swell = wave(fold, phase * (1 + layer * 0.18), 1.65 * layer)
+                return size.height * (0.42 + 0.115 * layer + amplitude * swell)
+            }
+            let edge = trace(size, samples: 180, height: ridge)
+            // Fade along the curve itself, including the steep parts of a fold.
+            var veil = context
+            veil.addFilter(.blur(radius: max(1, side * 0.008)))
+            veil.drawLayer { layer in
+                for pass in 1...8 {
+                    let distance = Double(pass) / 8
+                    let reach = length * distance * distance
+                    var ribbon = edge
+                    for i in (0...60).reversed() {
+                        let x = Double(i) / 60
+                        ribbon.addLine(to: CGPoint(x: size.width * x, y: ridge(x) - reach))
+                    }
+                    ribbon.closeSubpath()
+                    layer.fill(ribbon, with: .color(colour.opacity(0.103 * (1.2 - distance))))
+                }
+            }
+            var fibres = Path()
+            for fibre in 0..<190 {
+                let x = (Double(fibre) + seeded(fibre, index + 16)) / 190
+                let y = ridge(x)
+                let reach = length * (0.14 + 0.52 * seeded(fibre, index + 20))
+                fibres.move(to: CGPoint(x: size.width * x, y: y))
+                fibres.addLine(to: CGPoint(x: size.width * x + reach * 0.16, y: y - reach))
+            }
+            context.stroke(fibres, with: .color(ink.mist.opacity(0.055 + 0.035 * motion.pulse)), lineWidth: 0.85)
+            var haze = context
+            haze.addFilter(.blur(radius: side * 0.022))
+            haze.stroke(edge, with: .color(colour.opacity(0.49)), lineWidth: side * 0.038)
+            context.stroke(edge, with: .linearGradient(
+                Gradient(colors: [.clear, ink.mist.opacity(0.58 + 0.22 * motion.pulse), .clear]),
+                startPoint: .zero, endPoint: point(size, 1, 0)
+            ), lineWidth: 1.1)
+        }
+    }
+
+    private func horizon(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink, _ motion: Rhythm.Motion, seconds: Double) {
+        let waterline = size.height * 0.65
+        let side = min(size.width, size.height)
+        let sun = point(size, 0.58, 0.34)
+        background(context, size, ink.atmosphere(0.57, 0.32, 0.85), ink.atmosphere(0.06, 0.28, 0.99))
+        glow(context, sun, side * 0.56, ink.gold, 0.47 + 0.13 * motion.pulse)
+        glow(context, sun, side * 0.19, ink.mist, 0.58)
+        context.fill(ellipse(sun, side * 0.056), with: .color(ink.mist.opacity(0.93)))
+
+        let lake = Path(CGRect(x: 0, y: waterline, width: size.width, height: size.height - waterline))
+        context.fill(lake, with: .linearGradient(
+            Gradient(colors: [ink.color(0.07, 0.22, 0.96), ink.color(0.56, 0.30, 0.76), ink.shade(0.59, 0.45, 0.52)]),
+            startPoint: CGPoint(x: 0, y: waterline), endPoint: point(size, 0, 1)
+        ))
+
+        // The middle ridge follows 32 seconds of the song. A valley leaves space for the reflection.
+        let colours = [ink.color(0.025, 0.26, 0.94), ink.color(0.79, 0.24, 0.78),
+                       ink.color(0.62, 0.43, 0.61), ink.shade(0.57, 0.52, 0.43)]
+        for (index, colour) in colours.enumerated() {
+            let layer = Double(index)
+            let phase = motion.drift * (0.016 + layer * 0.009)
+            let ridge = trace(size, samples: 220) { x in
+                let time = seconds + (x - 0.5) * 32
+                var music = 0.0
+                if index == 2 && !reduceMotion {
+                    music = (model.rhythm.level(at: time - 0.6) + 2 * model.rhythm.level(at: time)
+                               + model.rhythm.level(at: time + 0.6)) / 4
+                }
+                let angle = x * 10 + 3.8 * layer + phase
+                let crags = sin(angle) + 0.39 * sin(2.6 * angle + 1) + 0.14 * sin(6.7 * angle) + 0.07 * sin(13 * angle)
+                let valley = pow(abs(x - 0.58), 1.28)
+                let altitude = 0.23 - 0.075 * layer + valley * (0.14 + 0.024 * layer)
+                let height = max(0, altitude + 0.039 * crags + 0.086 * music)
+                return waterline - size.height * height
+            }
+            let hills = below(ridge, size, to: waterline)
+            let shading = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [colour, colour.opacity(0.87), colour.opacity(0.58)]),
+                startPoint: point(size, 0, 0.30 + 0.068 * layer), endPoint: point(size, 0, 0.68)
+            )
+            context.fill(hills, with: shading)
+            var reflection = context
+            reflection.clip(to: lake)
+            reflection.opacity = 0.26 + 0.08 * layer
+            reflection.translateBy(x: 0, y: waterline * 1.65)
+            reflection.scaleBy(x: 1, y: -0.65)
+            reflection.fill(hills, with: shading)
+        }
+        var water = context
+        water.clip(to: lake)
+        glow(water, CGPoint(x: sun.x, y: waterline), side * 0.25, ink.gold, 0.50 + 0.21 * motion.pulse)
+        for shimmer in 0..<42 {
+            let depth = Double(shimmer + 1) / 43
+            let reach = side * (0.008 + 0.055 * seeded(shimmer, 42)) * (0.5 + depth)
+            let x = sun.x + side * (0.027 + depth * 0.10) * sin(Double(shimmer) * 2.3 + motion.drift * 0.35)
+            let y = waterline + side * depth * depth * 0.31
+            let left = CGPoint(x: x - reach, y: y), right = CGPoint(x: x + reach, y: y)
+            var glimmer = Path()
+            glimmer.move(to: left)
+            glimmer.addLine(to: right)
+            water.stroke(glimmer, with: .linearGradient(
+                Gradient(colors: [.clear, ink.mist.opacity((1 - depth) * (0.80 + 0.18 * motion.pulse)), .clear]),
+                startPoint: left, endPoint: right
+            ), lineWidth: 0.7 + depth * 1.4)
+        }
+    }
+
+    private func clouds(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink, _ motion: Rhythm.Motion) {
+        background(context, size, ink.atmosphere(0.58, 0.38, 0.88), ink.atmosphere(0.075, 0.31, 0.98))
+        let side = min(size.width, size.height)
+        let sun = point(size, 0.63, 0.36)
+        glow(context, sun, side * 0.66, ink.gold, 0.57)
+        glow(context, sun, side * 0.23, ink.mist, 0.65 + 0.16 * motion.pulse)
+        context.fill(ellipse(sun, side * 0.069), with: .color(ink.mist.opacity(0.95)))
+
+        // Soft banks of overlapping domes. Smaller billows turn past the light as the air moves.
+        let shadows = [ink.color(0.02, 0.21, 0.88), ink.color(0.73, 0.23, 0.80),
+                       ink.color(0.60, 0.27, 0.76), ink.color(0.63, 0.33, 0.68)]
+        var sky = context
+        sky.addFilter(.blur(radius: side * 0.0048))
+        sky.drawLayer { haze in
+            for (index, shade) in shadows.enumerated() {
+                let layer = Double(index)
+                let phase = motion.drift * (0.047 + 0.023 * layer) + 3.7 * layer
+                let base = size.height * (0.57 + 0.13 * layer)
+                let drift = size.width * 0.10 * sin(phase)
+                let span = side * (0.091 + 0.021 * layer)
+                let count = Int(ceil((size.width * 0.63) / span)) + 2
+                var bank = Path()
+                for dome in -count...count {
+                    let x = size.width / 2 + drift + Double(dome) * span
+                    let u = (x - drift) / size.width
+                    let radius = span * (0.78 + 0.56 * seeded(dome, index + 80) + 0.10 * motion.level)
+                    let slope = sin(u * 6 + phase) * 0.69 + 0.34 * sin(u * 12 - phase)
+                    let y = base - side * 0.081 * slope
+                    bank.addEllipse(in: CGRect(x: x - radius, y: y - radius * 0.86,
+                                               width: radius * 2, height: radius * 1.72))
+                    bank.addRect(CGRect(x: x - span * 0.53, y: y, width: span * 1.06, height: size.height))
+                    let tuft = radius * (0.40 + 0.20 * seeded(dome, index + 42))
+                    let crest = CGPoint(x: x + radius * 0.49, y: y - radius * (0.42 + 0.10 * cos(phase + Double(dome))))
+                    bank.addPath(ellipse(crest, tuft, flatten: 0.84))
+                }
+                let rim = index < 2 ? ink.mist : ink.color(0.078, 0.11, 0.96)
+                haze.fill(bank, with: .linearGradient(
+                    Gradient(colors: [rim, shade, ink.shade(0.62, 0.30, 0.60)]),
+                    startPoint: CGPoint(x: sun.x, y: base - span * 1.63),
+                    endPoint: CGPoint(x: sun.x - span * 0.42, y: base + span * 1.32)
+                ))
+                var light = haze
+                light.clip(to: bank)
+                glow(light, CGPoint(x: sun.x, y: base - span), side * 0.57, ink.mist, 0.56 + 0.18 * motion.pulse)
+                for tuft in 0..<12 {
+                    let x = (Double(tuft) + 0.5) / 12 * size.width + drift
+                    let y = base - span * (0.32 + seeded(tuft, index + 54))
+                    glow(light, CGPoint(x: x, y: y), span * 1.12, rim, 0.32)
+                }
             }
         }
     }
-    /// A still pond: drops fall here and there, and their rings spread slowly and fade.
-    func pond(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        background(context,size,rgb(0.26,0.54,0.62),rgb(0.40,0.66,0.66))
-        let loud=calm(2),side=max(size.width,size.height),every=1.6,life=9.0
-        // Light on the water.
-        glow(context,CGPoint(x:size.width*0.3,y:size.height*0.25),side*0.45,mist,0.18)
-        let latest=Int(time/every)
-        for drop in (latest-Int(life/every))...latest {
-            let age=time-Double(drop)*every
-            guard age >= 0,age<life else { continue }
-            let t=age/life
-            let center=CGPoint(x:size.width*CGFloat(0.1+0.8*seeded(drop,1)),y:size.height*CGFloat(0.1+0.75*seeded(drop,2)))
+
+    private func pond(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink, _ motion: Rhythm.Motion, seconds: Double) {
+        background(context, size, ink.atmosphere(0.47, 0.26, 0.91), ink.atmosphere(0.57, 0.58, 0.67))
+        let side = min(size.width, size.height)
+        let light = point(size, 0.36, 0.35)
+        glow(context, light, side * 0.63, ink.mist, 0.63 + 0.12 * motion.level)
+        glow(context, point(size, 0.77, 0.52), side * 0.56, ink.aqua, 0.38)
+        let deep = ink.shade(0.58, 0.66, 0.39)
+        let glint = ink.color(0.11, 0.23, 1)
+        for reflection in 0..<38 {
+            let depth = seeded(reflection, 10)
+            let phase = motion.drift * 0.36 + Double(reflection) * 5.2
+            let x = light.x + side * (0.13 + depth * 0.32) * sin(phase)
+            let y = size.height * (0.12 + 0.45 * depth + 0.017 * cos(phase))
+            let length = side * (0.012 + 0.060 * seeded(reflection, 11))
+            let brightness = pow(0.5 + 0.5 * sin(phase * 2.4), 2)
+            let left = CGPoint(x: x - length, y: y)
+            let right = CGPoint(x: x + length, y: y)
+            var glimmer = Path()
+            glimmer.move(to: left)
+            glimmer.addQuadCurve(to: right, control: CGPoint(x: x, y: y + length * 0.08))
+            context.stroke(glimmer, with: .linearGradient(
+                Gradient(colors: [.clear, glint.opacity(brightness * 0.78), .clear]), startPoint: left, endPoint: right
+            ), lineWidth: 0.8 + 1.3 * brightness)
+        }
+
+        func ripple(_ center: CGPoint, radius: Double, strength: Double) {
+            let ellipseHeight = 0.35 + 0.24 * center.y / size.height
+            let crest = ellipse(center, radius, flatten: ellipseHeight)
+            let trough = ellipse(CGPoint(x: center.x, y: center.y + side * 0.003), radius, flatten: ellipseHeight)
+            let start = CGPoint(x: center.x - radius, y: center.y - radius * 0.25)
+            let end = CGPoint(x: center.x + radius, y: center.y + radius * 0.25)
+            context.stroke(trough, with: .linearGradient(
+                Gradient(colors: [.clear, deep.opacity(strength * 0.68), ink.aqua.opacity(strength * 0.36), .clear]),
+                startPoint: start, endPoint: end
+            ), lineWidth: max(1.6, side * 0.004))
+            context.stroke(crest, with: .linearGradient(
+                Gradient(colors: [ink.aqua.opacity(strength * 0.48), glint.opacity(strength),
+                                  ink.mist.opacity(strength * 0.22), ink.mist.opacity(strength)]),
+                startPoint: start, endPoint: end
+            ), lineWidth: max(1.05, side * 0.0022))
+        }
+
+        // A low swell persists between notes. Its phase advances with accumulated song energy.
+        let pool = point(size, 0.45 + 0.04 * sin(motion.drift * 0.21), 0.51)
+        for i in 0..<5 {
+            let phase = (0.09 * motion.drift + Double(i) / 5).truncatingRemainder(dividingBy: 1)
+            ripple(pool, radius: side * (0.035 + phase * 0.59),
+                   strength: sin(phase * .pi) * (0.58 - 0.28 * motion.level))
+        }
+        guard !reduceMotion else { return }
+        let lifetime = 2.5
+        for accent in model.rhythm.accents(at: seconds, within: lifetime).prefix(12) {
+            let center = point(size, 0.18 + 0.64 * seeded(accent.step, 1), 0.29 + 0.43 * seeded(accent.step, 2))
+            let fade = min(1, accent.age / 0.10) * pow(1 - accent.age / lifetime, 1.5)
+            let strength = accent.strength * fade
+            glow(context, center, side * 0.115, glint, 0.63 * strength)
             for ring in 0..<3 {
-                let r=side*CGFloat(t)*0.28-CGFloat(ring)*side*0.018
-                guard r>0 else { continue }
-                let fade=pow(1-t,1.6)*(0.45+0.3*Double(loud))*(1-Double(ring)*0.28)
-                context.stroke(Path(ellipseIn:CGRect(x:center.x-r,y:center.y-r*0.55,width:r*2,height:r*1.1)),with:.color(mist.opacity(fade)),lineWidth:1.6)
+                let age = accent.age - Double(ring) * 0.14
+                guard age > 0 else { continue }
+                let radius = side * (0.009 + 0.49 * age / lifetime) * (0.77 + 0.23 * accent.strength)
+                ripple(center, radius: radius, strength: strength * min(1, age / 0.13) * (1 - 0.23 * Double(ring)))
             }
         }
     }
-    /// Soft round lights that rise slowly and fade, like lanterns far away.
-    func lights(_ context:GraphicsContext,_ size:CGSize,time:Double) {
-        background(context,size,rgb(0.32,0.30,0.56),rgb(0.62,0.48,0.68))
-        let loud=calm(2.5),side=min(size.width,size.height),colors=[peach,lavender,sky,blush]
-        var light=context;if model.colours == .bright { light.blendMode = .plusLighter }
-        for lamp in 0..<26 {
-            // Each light takes 25 to 45 seconds to rise across the screen.
-            let rise=(seeded(lamp,1)+time/(25+20*seeded(lamp,2))).truncatingRemainder(dividingBy:1)
-            let x=size.width*CGFloat(seeded(lamp,3))+CGFloat(sin(time*0.15+Double(lamp)))*side*0.03
-            let y=size.height*(1.1-CGFloat(rise)*1.2)
-            let r=side*CGFloat(0.03+0.07*seeded(lamp,4))*(1+0.15*loud)
-            let fade=sin(rise * .pi)
-            glow(light,CGPoint(x:x,y:y),r,colors[lamp%colors.count],0.55*fade)
+
+    private func lights(_ context: GraphicsContext, _ size: CGSize, _ ink: Ink, _ motion: Rhythm.Motion) {
+        background(context, size, ink.atmosphere(0.72, 0.40, 0.72), ink.atmosphere(0.04, 0.42, 0.94))
+        let side = min(size.width, size.height)
+        glow(context, point(size, 0.24, 0.64), side * 0.81, ink.rose, 0.52)
+        glow(context, point(size, 0.66, 0.54), side * 0.68, ink.gold, 0.42 + 0.11 * motion.level)
+        let colors = [ink.gold, ink.lilac, ink.mist, ink.rose]
+        for lamp in 0..<52 {
+            let depth = seeded(lamp, 4)
+            let rise = (seeded(lamp, 1) + motion.drift / (37 - 16 * depth)).truncatingRemainder(dividingBy: 1)
+            let x = seeded(lamp, 3) + sin(motion.drift * 0.18 + Double(lamp)) * 0.037
+            let center = point(size, x, 1.19 - rise * 1.38)
+            let radius = side * (0.006 + 0.115 * pow(depth, 3)) * (1 + 0.16 * motion.level + 0.12 * motion.pulse)
+            let fade = pow(sin(rise * .pi), 1.4)
+            let flicker = 0.8 + 0.2 * sin(motion.drift * 0.49 + Double(lamp))
+            let shine = fade * flicker * (0.59 + 0.17 * motion.level + 0.22 * motion.pulse * (1 - depth))
+            let color = colors[lamp % colors.count]
+            glow(context, center, radius * 2.25, color, shine * 0.49)
+            let focus = 1 - depth
+            let stops = Gradient(stops: [
+                .init(color: ink.mist.opacity(shine * (0.20 + 0.72 * focus)), location: 0),
+                .init(color: color.opacity(shine * 0.40), location: 0.48),
+                .init(color: ink.mist.opacity(shine * 0.32), location: 0.78),
+                .init(color: color.opacity(shine * 0.20), location: 0.87),
+                .init(color: .clear, location: 1)
+            ])
+            context.fill(ellipse(center, radius), with: .radialGradient(stops, center: center, startRadius: 0, endRadius: radius))
+            if depth < 0.45 {
+                context.fill(ellipse(center, side * 0.0024), with: .color(ink.mist.opacity(shine)))
+            }
         }
     }
-    /// A steady random number from 0 to 1, so the stars stay in place.
-    func seeded(_ seed:Int,_ salt:Int)->Double {
-        var x=UInt64(bitPattern:Int64(seed &* 7919 &+ salt &* 104_729 &+ 1))
-        x ^= x>>33;x &*= 0xff51afd7ed558ccd;x ^= x>>33;x &*= 0xc4ceb9fe1a85ec53;x ^= x>>33
-        return Double(x%100_000)/100_000
+
+    /// Stable positions across redraws and seeks.
+    func seeded(_ seed: Int, _ salt: Int) -> Double {
+        var x = UInt64(bitPattern: Int64(seed &* 7919 &+ salt &* 104_729 &+ 1))
+        x ^= x >> 33
+        x &*= 0xff51afd7ed558ccd
+        x ^= x >> 33
+        x &*= 0xc4ceb9fe1a85ec53
+        x ^= x >> 33
+        return Double(x % 100_000) / 100_000
     }
 }
 
-/// The colour family of the song views. Dawn is the views' own colours; the others move every colour
-/// into one family of hues and keep its light and dark, so each view stays as it is drawn, only in other colours.
-/// Album takes the main colour of the song's cover picture.
-enum SongPalette:String,CaseIterable {
-    case dawn,sunset,forest,berry,mono,album
-    static let key="songPalette"
-    var name:String { rawValue.capitalized }
-    /// The hue the views are drawn around (their blue), and how far each colour keeps from it.
-    static let home=0.58
-    /// A colour's hue and saturation in this family. `cover` is the cover's main hue and saturation, if it has one.
-    func map(hue:Double,saturation:Double,cover:(hue:Double,saturation:Double)?)->(hue:Double,saturation:Double) {
-        func around(_ centre:Double,_ spread:Double,_ strength:Double)->(hue:Double,saturation:Double) {
-            var away=hue-Self.home;away-=away.rounded()
-            return ((centre+away*spread+2).truncatingRemainder(dividingBy:1),min(1,saturation*strength))
+/// Colour families retain the contrast between a scene's body and its warmer highlights.
+enum SongPalette: String, CaseIterable {
+    // Keep the original values for saved preferences.
+    case dawn, sunset, forest, berry, mono
+    static let key = "songPalette"
+
+    var name: String {
+        switch self {
+        case .dawn: return "Original"
+        case .sunset: return "Peach"
+        case .forest: return "Sea Glass"
+        case .berry: return "Lilac"
+        case .mono: return "Silver"
         }
+    }
+
+    func map(hue: Double, saturation: Double) -> (hue: Double, saturation: Double) {
+        let warmth = (1 + cos((hue - 0.075) * 2 * .pi)) / 2
+        let variation = sin((hue - 0.58) * 2 * .pi)
+
+        func grade(_ body: Double, _ highlight: Double, _ strength: Double) -> (hue: Double, saturation: Double) {
+            let distance = highlight - body
+            let mapped = body + (distance - distance.rounded()) * warmth + 0.025 * variation
+            return ((mapped + 2).truncatingRemainder(dividingBy: 1), min(1, saturation * strength))
+        }
+
         switch self {
         case .dawn: return (hue,saturation)
-        case .sunset: return around(0.04,0.25,1.1)
-        case .forest: return around(0.36,0.25,0.9)
-        case .berry: return around(0.88,0.25,1)
-        case .mono: return (hue,0)
-        case .album:
-            guard let cover else { return (hue,saturation) }
-            return around(cover.hue,0.25,min(1.1,max(0.35,cover.saturation*1.6)))
+        case .sunset: return grade(0.98, 0.11, 0.88)
+        case .forest: return grade(0.51, 0.14, 0.83)
+        case .berry: return grade(0.68, 0.94, 0.82)
+        case .mono: return grade(0.60, 0.11, 0.16)
         }
     }
 }
@@ -333,9 +651,9 @@ enum SongColours:Int,CaseIterable {
     /// How a colour changes: its saturation is multiplied, and its brightness becomes floor + brightness × scale.
     var tone:(saturation:Double,floor:Double,scale:Double) {
         switch self {
-        case .soft: return (0.55,0.50,0.46)
-        case .night: return (1.15,0.10,0.40)
-        case .bright: return (1,0,1)
+        case .soft: return (0.83,0.15,0.84)
+        case .night: return (0.90,0.15,0.61)
+        case .bright: return (1,0.05,0.95)
         }
     }
 }

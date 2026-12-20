@@ -30,4 +30,29 @@ final class RhythmTests: XCTestCase {
         XCTAssertEqual(Rhythm(energy:[Float](repeating:0,count:30)).beats,[])
         XCTAssertEqual(Rhythm(energy:[]).beats,[])
     }
+
+    func testQuietPassagesSwellAndDriftLessThanLoudOnes() {
+        let quiet=Rhythm(energy:[Float](repeating:0.02,count:100))
+        let loud=Rhythm(energy:[Float](repeating:0.32,count:100))
+        let calm=quiet.motion(at:2),strong=loud.motion(at:2)
+        XCTAssertGreaterThan(strong.level,calm.level*3)
+        XCTAssertGreaterThan(strong.drift,calm.drift*3)
+        XCTAssertEqual(calm.pulse,0)
+        XCTAssertEqual(strong.pulse,0)
+    }
+
+    func testBassHitBuildsAndDecaysAtPlaybackTime() {
+        let rms=[Float](repeating:0.22,count:100)
+        var bass=[Float](repeating:0.01,count:100)
+        bass[25]=0.22
+        let rhythm=Rhythm(energy:rms,bass:bass,stepSeconds:0.04)
+        XCTAssertEqual(rhythm.beats,[25])
+        XCTAssertEqual(rhythm.motion(at:0.99).pulse,0)
+        XCTAssertEqual(rhythm.motion(at:1).pulse,0)
+        let hit=rhythm.motion(at:1.07)
+        XCTAssertGreaterThan(hit.pulse,0.5)
+        XCTAssertLessThan(rhythm.motion(at:1.38).pulse,hit.pulse)
+        XCTAssertEqual(rhythm.motion(at:1.63).pulse,0)
+        XCTAssertEqual(rhythm.motion(at:1.07),hit)
+    }
 }
