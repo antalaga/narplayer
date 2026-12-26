@@ -17,6 +17,12 @@ enum SavePicture {
         return about?[kCGImagePropertyHasAlpha] as? Bool == true ? .png:.jpeg
     }
 
+    /// True when the saved file can take the original's place.
+    static func keepsKind(_ item:PlayItem,_ type:UTType)->Bool {
+        if item.kind == .video { return ["mp4","m4v","mov","qt"].contains(item.url.pathExtension.lowercased()) }
+        return CGImageSourceCreateWithURL(item.url as CFURL,nil).flatMap(CGImageSourceGetType).map { $0 as String } == type.identifier
+    }
+
     // MARK: Photos
 
     static func photo(_ url:URL,look:Look,type:UTType,to target:URL) throws {
@@ -105,38 +111,49 @@ enum SavePicture {
 
 extension PlayerModel {
     var canSave:Bool { canZoom && saving == nil && failure == nil && look != Look() }
-    /// Asks for a name and a place, then saves. The name is new, so the original stays unless the user picks its name.
-    func askToSave(in window:NSWindow) {
+    /// Saves the changed picture to its own file, at once. The original goes to the Trash and ⌘Z brings it back.
+    func save() {
         endCrop()
         guard canSave,let item else { return }
-        let look=look,type=SavePicture.type(for:item)
-        let panel=NSSavePanel();panel.allowedContentTypes=[type];panel.canCreateDirectories=true;panel.isExtensionHidden=false
-        panel.directoryURL=item.url.deletingLastPathComponent()
-        // The original's own spelling of the ending stays (.JPG, .jpeg, .m4v).
-        let ending=UTType(filenameExtension:item.url.pathExtension)?.conforms(to:type) == true ? item.url.pathExtension:type.preferredFilenameExtension ?? ""
-        panel.nameFieldStringValue=item.url.deletingPathExtension().lastPathComponent+" edited."+ending
-        panel.beginSheetModal(for:window) { [weak self] answer in
-            guard answer == .OK,let target=panel.url else { return }
-            MainActor.assumeIsolated { self?.save(item,look:look,type:type,to:target) }
+        let look=look
+        saveTask=Task { [weak self] in
+            do { try await self?.saveInPlace(item,look:look) }
+            catch is CancellationError { self?.showNote("Not saved") }
+            catch { Self.sayNotSaved(item.url,error) }
         }
     }
-    private func save(_ item:PlayItem,look:Look,type:UTType,to target:URL) {
-        guard saving == nil else { return }
-        saveTask=Task { [weak self] in
-            do {
-                try await self?.write(item,look:look,type:type,to:target)
-                self?.showNote("Saved")
-            } catch is CancellationError { self?.showNote("Not saved") }
-            catch {
-                let alert=NSAlert();alert.alertStyle = .warning
-                alert.messageText="“\(target.lastPathComponent)” could not be saved.";alert.informativeText=error.localizedDescription
-                alert.runModal()
+    private static func sayNotSaved(_ url:URL,_ error:Error) {
+        let alert=NSAlert();alert.alertStyle = .warning
+        alert.messageText="“\(url.lastPathComponent)” could not be saved.";alert.informativeText=error.localizedDescription
+        alert.runModal()
+    }
+    func saveInPlace(_ item:PlayItem,look:Look) async throws {
+        let type=SavePicture.type(for:item),url=item.url,files=FileManager.default
+        guard SavePicture.keepsKind(item,type) else {
+            // macOS cannot write this kind of file (RAW, WebP), so the picture gets a file of its own beside it.
+            let base=url.deletingPathExtension(),ending=type == .jpeg ? "jpg":type.preferredFilenameExtension ?? "jpg"
+            var target=base.appendingPathExtension(ending),number=2
+            while files.fileExists(atPath:target.path) { target=URL(fileURLWithPath:base.path+" \(number)").appendingPathExtension(ending);number+=1 }
+            try await write(item,look:look,type:type,to:target)
+            if self.item?.url == url { self.look=Look() }
+            if self.item?.url == url,let index=navigator.items.firstIndex(where:{ $0.url.standardizedFileURL == target.standardizedFileURL }) { jump(to:index) }
+            showNote("Saved as \(target.lastPathComponent)",seconds:1.5);return
+        }
+        let original=try await write(item,look:look,type:type,to:url)
+        guard let original,let undoManager else { showNote("Saved");return }
+        undoManager.registerUndo(withTarget:self) { model in
+            MainActor.assumeIsolated {
+                do { _=try files.replaceItemAt(url,withItemAt:original);model.saved(url,from:item);model.showNote("Original is back") }
+                catch { Self.sayNotSaved(url,error) }
             }
         }
+        undoManager.setActionName("Save")
+        showNote("Saved  ·  ⌘Z to undo",seconds:1.5)
     }
     func stopSaving() { saveTask?.cancel() }
     /// The file is made in a temporary folder and put in place only when it is complete.
-    func write(_ item:PlayItem,look:Look,type:UTType,to target:URL) async throws {
+    /// Returns where the file it replaced is now, in the Trash.
+    @discardableResult func write(_ item:PlayItem,look:Look,type:UTType,to target:URL) async throws -> URL? {
         saving=0
         defer { saving=nil }
         let files=FileManager.default
@@ -149,7 +166,15 @@ extension PlayerModel {
             try await SavePicture.video(item.url,look:look,type:type,to:made) { [weak self] part in if self?.saving != nil { self?.saving=part } }
         }
         try Task.checkCancellation()
-        if files.fileExists(atPath:target.path) { _=try files.replaceItemAt(target,withItemAt:made) } else { try files.moveItem(at:made,to:target) }
+        var original:NSURL?
+        if files.fileExists(atPath:target.path) {
+            let name=target.deletingPathExtension().lastPathComponent+" (original \(UUID().uuidString.prefix(4)))."+target.pathExtension
+            let kept=target.deletingLastPathComponent().appendingPathComponent(name)
+            _=try files.replaceItemAt(target,withItemAt:made,backupItemName:name,options:.withoutDeletingBackupItem)
+            // Some disks have no Trash: there the old file goes, as with any save.
+            do { try files.trashItem(at:kept,resultingItemURL:&original) } catch { try? files.removeItem(at:kept) }
+        } else { try files.moveItem(at:made,to:target) }
         saved(target,from:item)
+        return original as URL?
     }
 }

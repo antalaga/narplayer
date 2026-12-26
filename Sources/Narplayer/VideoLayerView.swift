@@ -12,7 +12,7 @@ struct VideoLayerView:NSViewRepresentable {
     var onPlayback:(Bool)->Void = {_ in}
     /// The player's zoom and pan (the editors leave it at none).
     var zoom=ZoomTransform()
-    /// Turned, cropped or brighter, as chosen in Adjust.
+    /// Turned, cropped or corrected, as chosen in Adjust.
     var look=Look()
     /// A still of the first frame, shown until the video has a frame of its own (when the window opens).
     var poster:NSImage?=nil

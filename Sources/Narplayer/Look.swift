@@ -4,23 +4,35 @@ import AVFoundation
 import CoreImage
 import NarplayerCore
 
-/// How a photo or video is shown: turned, cropped, brighter. The file changes only with Save.
+/// How a photo or video is shown: turned, cropped, corrected. The file changes only with Save.
 struct Look:Equatable {
-    /// What Auto found for this picture: Core Image's own corrections, made into one table of colours.
-    /// The screen and a save read the same table, so the saved file looks like the picture in the window.
+    /// What Auto found for this picture (see AutoTone), made into one table of colours for Core Image.
     struct Auto:Equatable,@unchecked Sendable {
         let id=UUID()
         let filter:CIFilter
-        init?(for picture:CIImage) {
-            let side=32
-            var colours=[Float]();colours.reserveCapacity(side*side*side*4)
-            for b in 0..<side { for g in 0..<side { for r in 0..<side { colours+=[Float(r)/Float(side-1),Float(g)/Float(side-1),Float(b)/Float(side-1),1] } } }
-            let size=CGSize(width:side*side,height:side),row=side*side*16,space=CGColorSpace(name:CGColorSpace.sRGB)!
-            var table=CIImage(bitmapData:colours.withUnsafeBufferPointer { Data(buffer:$0) },bytesPerRow:row,size:size,format:.RGBAf,colorSpace:space)
-            for filter in picture.autoAdjustmentFilters(options:[.redEye:false]) { filter.setValue(table,forKey:kCIInputImageKey);table=filter.outputImage ?? table }
-            CIContext().render(table,toBitmap:&colours,rowBytes:row,bounds:CGRect(origin:.zero,size:size),format:.RGBAf,colorSpace:space)
-            for i in colours.indices { colours[i]=i%4 == 3 ? 1:min(1,max(0,colours[i])) }
-            guard let cube=CIFilter(name:"CIColorCube",parameters:["inputCubeDimension":side,"inputCubeData":colours.withUnsafeBufferPointer { Data(buffer:$0) }]) else { return nil }
+        /// `pictures` are small copies: the photo, or a few moments of the video, so one correction fits all of it.
+        init?(for pictures:[CGImage]) {
+            let space=CGColorSpace(name:CGColorSpace.sRGB)!
+            var samples:[SIMD3<Float>]=[]
+            for picture in pictures {
+                let scale=min(1,256/CGFloat(max(picture.width,picture.height)))
+                let w=max(1,Int(CGFloat(picture.width)*scale)),h=max(1,Int(CGFloat(picture.height)*scale))
+                var bytes=[UInt8](repeating:0,count:w*h*4)
+                bytes.withUnsafeMutableBytes { raw in
+                    guard let context=CGContext(data:raw.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                    context.interpolationQuality = .medium;context.draw(picture,in:CGRect(x:0,y:0,width:w,height:h))
+                }
+                // See-through parts have no colour of their own.
+                for i in stride(from:0,to:bytes.count,by:4) where bytes[i+3]>250 { samples.append(SIMD3(Float(bytes[i]),Float(bytes[i+1]),Float(bytes[i+2]))/255) }
+            }
+            guard !samples.isEmpty else { return nil }
+            let tone=AutoTone(samples:samples),side=48
+            var table=[Float]();table.reserveCapacity(side*side*side*4)
+            for b in 0..<side { for g in 0..<side { for r in 0..<side {
+                let c=tone.apply(SIMD3(Double(r),Double(g),Double(b))/Double(side-1))
+                table+=[Float(c.x),Float(c.y),Float(c.z),1]
+            } } }
+            guard let cube=CIFilter(name:"CIColorCube",parameters:["inputCubeDimension":side,"inputCubeData":table.withUnsafeBufferPointer { Data(buffer:$0) }]) else { return nil }
             filter=cube
         }
         static func ==(a:Auto,b:Auto)->Bool { a.id == b.id }
@@ -31,8 +43,6 @@ struct Look:Equatable {
     var tilt=0.0
     /// The part of the turned picture that stays (see Crop). Nil is the whole picture.
     var crop:CGRect?
-    /// -1 to 1; 0 is the picture as it is.
-    var brightness=0.0
     var auto:Auto?
 
     var sideways:Bool { turns%2 != 0 }
@@ -43,17 +53,15 @@ struct Look:Equatable {
         crop=crop.map { Crop.turned($0,clockwise:clockwise) }
     }
 
-    var hasColour:Bool { brightness != 0 || auto != nil }
+    var hasColour:Bool { auto != nil }
     /// None when nothing changed, so the picture (and HDR) stays untouched.
     var filters:[CIFilter] {
         // Copies: a filter can be in use on screen and in a save at the same time.
-        var list=[auto?.filter.copy() as? CIFilter].compactMap { $0 }
-        // A gamma curve lifts the dark parts and keeps white and black where they are.
-        if brightness != 0,let gamma=CIFilter(name:"CIGammaAdjust",parameters:["inputPower":pow(2,-brightness*1.2)]) { list.append(gamma) }
-        return list
+        [auto?.filter.copy() as? CIFilter].compactMap { $0 }
     }
     /// Degrees that make a picture straight, or nil.
-    static func lean(_ picture:CIImage)->Double? {
+    static func lean(_ whole:CGImage)->Double? {
+        let picture=CIImage(cgImage:whole)
         let scale=min(1,640/max(picture.extent.width,picture.extent.height))
         let small=picture.applyingFilter("CILanczosScaleTransform",parameters:[kCIInputScaleKey:scale])
         guard let image=CIContext().createCGImage(small,from:small.extent.integral) else { return nil }
@@ -77,7 +85,7 @@ struct Look:Equatable {
         if crop != nil { result=result.cropped(to:frame(in:result.extent)) }
         return result.transformed(by:CGAffineTransform(translationX:-result.extent.minX,y:-result.extent.minY))
     }
-    /// Only the brightness and Auto.
+    /// Only the colours of Auto.
     func colour(_ image:CIImage)->CIImage {
         var result=image
         for filter in filters { filter.setValue(result,forKey:kCIInputImageKey);result=filter.outputImage ?? result }
@@ -102,33 +110,34 @@ extension PlayerModel {
         guard let size,size.width>0,size.height>0 else { return nil }
         return look.sideways ? CGSize(width:size.height,height:size.width):size
     }
-    /// Auto on or off. It looks at the photo, or at the frame of the video on screen.
+    /// Auto on or off: light, contrast and colour in one click. It looks at the photo, or at moments all through the video.
     func toggleAuto() {
         guard canColour else { return }
         if look.auto != nil { look.auto=nil;return }
-        study { Look.Auto(for:$0) } then:{ model,found in if let found { model.look.auto=found } }
+        study(moments:8) { Look.Auto(for:$0) } then:{ model,found in if let found { model.look.auto=found } }
     }
     /// Straighten on or off: a leaning horizon, wall or printed photo is made level.
     func toggleStraight() {
         guard canZoom else { return }
         if look.tilt != 0 { look.tilt=0;return }
-        study { Look.lean($0) } then:{ model,found in if let found { model.look.tilt=found } else { model.showNote("Already straight") } }
+        study { $0.first.flatMap(Look.lean) } then:{ model,found in if let found { model.look.tilt=found } else { model.showNote("Already straight") } }
     }
-    /// Looks at a small copy of the picture on screen, in the background.
-    private func study<Found:Sendable>(_ look:@escaping @Sendable (CIImage)->Found?,then done:@escaping @MainActor (PlayerModel,Found?)->Void) {
+    /// Looks at the photo, or at frames of the video, in the background: the frame on screen, or some moments from start to end.
+    private func study<Found:Sendable>(moments:Int=1,_ look:@escaping @Sendable ([CGImage])->Found?,then done:@escaping @MainActor (PlayerModel,Found?)->Void) {
         guard let url=item?.url else { return }
         let photo=image?.cgImage(forProposedRect:nil,context:nil,hints:nil)
-        let asset=player?.currentItem?.asset,time=player?.currentTime() ?? .zero
+        let asset=player?.currentItem?.asset,now=player?.currentTime() ?? .zero,length=duration
         Task {
             let found=await Task.detached(priority:.userInitiated) { () -> Found? in
-                var picture=photo
-                if picture == nil,let asset {
-                    let reader=AVAssetImageGenerator(asset:asset);reader.appliesPreferredTrackTransform=true;reader.maximumSize=CGSize(width:1024,height:1024)
-                    picture=try? await reader.image(at:time).image
+                if let photo { return look([photo]) }
+                guard let asset else { return nil }
+                let reader=AVAssetImageGenerator(asset:asset);reader.appliesPreferredTrackTransform=true;reader.maximumSize=CGSize(width:moments>1 ? 256:1024,height:moments>1 ? 256:1024)
+                var pictures:[CGImage]=[]
+                for i in 0..<moments {
+                    let time=moments>1 && length>0 ? CMTime(seconds:length*(Double(i)+0.5)/Double(moments),preferredTimescale:600):now
+                    if let picture=try? await reader.image(at:time).image { pictures.append(picture) }
                 }
-                guard let picture else { return nil }
-                let whole=CIImage(cgImage:picture),scale=min(1,1024/max(whole.extent.width,whole.extent.height))
-                return look(whole.transformed(by:CGAffineTransform(scaleX:scale,y:scale)))
+                return pictures.isEmpty ? nil:look(pictures)
             }.value
             if item?.url == url { done(self,found) }
         }
@@ -138,24 +147,19 @@ extension PlayerModel {
 /// Basic changes to the picture on screen, in a small panel that comes down from the top of the window.
 struct AdjustPanel:View {
     @ObservedObject var model:PlayerModel
-    let save:()->Void
     var body:some View {
         HStack(spacing:4) {
             HStack(spacing:4) {
                 button("rotate.right","Rotate (R)") { model.rotate(clockwise:true) }
                 button("level","Straighten",on:model.look.tilt != 0) { model.toggleStraight() }
-                Image(systemName:"sun.max").font(.system(size:14,weight:.semibold)).foregroundStyle(.primary.opacity(0.92)).padding(.leading,6).accessibilityHidden(true)
-                // Near the middle the slider settles on 0, so it is easy to go back to the picture as it is.
-                Slider(value:Binding(get:{ model.look.brightness },set:{ model.look.brightness=abs($0)<0.06 ? 0:$0 }),in:-1...1)
-                    .controlSize(.small).padding(.trailing,6).help("Brightness").accessibilityLabel("Brightness").disabled(!model.canColour)
-                button("wand.and.stars","Auto adjust",on:model.look.auto != nil) { model.toggleAuto() }.disabled(!model.canColour)
+                button("wand.and.stars","Auto adjust: light, contrast and colour",on:model.look.auto != nil) { model.toggleAuto() }.disabled(!model.canColour)
                 button("crop",model.cropping ? "Crop now (Return)":"Crop",on:model.cropping || model.look.crop != nil) { model.toggleCrop() }
             }.disabled(!model.canZoom)
-            Button { if model.saving == nil { save() } else { model.stopSaving() } } label:{
+            Button { if model.saving == nil { model.save() } else { model.stopSaving() } } label:{
                 Text(verbatim:model.saving.map { "\(Int($0*100)) %" } ?? "Save").font(.system(size:12,weight:.medium).monospacedDigit()).frame(width:42)
             }
                 .controlSize(.regular).padding(.horizontal,6)
-                .disabled(model.saving == nil && !model.canSave).help(model.saving == nil ? "Save the changed picture (⌘S)":"Click to stop saving")
+                .disabled(model.saving == nil && !model.canSave).help(model.saving == nil ? "Save (⌘S)":"Click to stop saving")
                 .modifier(TrailingButton(symbol:"xmark",help:"Close Adjust") { model.adjustShown=false })
         }.padding(.horizontal,10).padding(.vertical,7).foregroundStyle(.primary)
     }

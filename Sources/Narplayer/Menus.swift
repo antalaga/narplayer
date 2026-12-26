@@ -43,7 +43,7 @@ import AppKit
         recent.submenu=recentMenu;menu.addItem(recent)
         menu.addItem(item("Add to List…",#selector(AppDelegate.addToList),"o",[.command,.shift]))
         menu.addItem(.separator())
-        menu.addItem(item("Save…",#selector(PlayerWindow.savePicture(_:)),"s"))
+        menu.addItem(item("Save",#selector(PlayerWindow.savePicture(_:)),"s"))
         menu.addItem(.separator())
         menu.addItem(item("Show in Finder",#selector(PlayerWindow.showInFinder(_:)),"r",[.command,.shift]))
         menu.addItem(item("Metadata",#selector(PlayerWindow.showInfo(_:)),"i"))

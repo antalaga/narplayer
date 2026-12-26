@@ -48,7 +48,7 @@ private final class CachedPicture {
     @Published var palette=SongPalette(rawValue:UserDefaults.standard.string(forKey:SongPalette.key) ?? "") ?? .dawn
     /// Zoom and pan of the photo or video. A new item starts unzoomed.
     @Published var zoom=ZoomTransform()
-    /// Turned, cropped or brighter, as chosen in Adjust. Each file keeps its look while the window is open.
+    /// Turned, cropped or corrected, as chosen in Adjust. Each file keeps its look while the window is open.
     @Published var look=Look() { didSet { if look != oldValue { if let url=item?.url { looks[url]=look == Look() ? nil:look };colouring.show(look,on:player) } } }
     private let colouring=VideoColouring()
     private var looks:[URL:Look]=[:]
@@ -72,6 +72,8 @@ private final class CachedPicture {
     /// How much of a save is done, 0 to 1, or nil when nothing is being saved.
     @Published var saving:Double?
     var saveTask:Task<Void,Never>?
+    /// Goes up when a file is saved, so the playlist makes its small picture again.
+    private(set) var versions:[URL:Int]=[:]
     /// A save is complete. A new file joins the list after its original; a replaced file is read again.
     func saved(_ url:URL,from item:PlayItem) {
         guard !closed else { return }
@@ -84,7 +86,19 @@ private final class CachedPicture {
         pictureCache.removeObject(forKey:old as NSURL);fullPictureCache.removeObject(forKey:old as NSURL);decoding[old]=nil
         PlaylistThumbnail.forget(old);info[old]=nil;looks[old]=nil
         if poster?.url == old { poster=nil }
-        if navigator.current == index { load() }
+        versions[old,default:0]+=1
+        if navigator.current == index {
+            // A video goes on from the same moment.
+            let time=clock.time,playing=player.map { $0.rate != 0 } ?? false
+            load()
+            if item.kind == .video {
+                let shown=player
+                if !playing { shown?.pause() }
+                Task { [weak self] in
+                    for _ in 0..<100 { if let self,self.player === shown,self.duration>0 { self.seek(time);return };try? await Task.sleep(nanoseconds:20_000_000) }
+                }
+            }
+        }
         readInfo()
     }
     /// The picture under a sideways swipe, and a photo that came in with it (it must not fade in again).
@@ -372,7 +386,7 @@ private final class CachedPicture {
                 MainActor.assumeIsolated { model.putBack(entry,from:trashed,at:index,show:shown) }
             }
             undoManager.setActionName("Move to Trash")
-            showNote("Moved to the Trash  ·  ⌘Z to undo",seconds:2.5)
+            showNote("Moved to the Trash  ·  ⌘Z to undo",seconds:1.5)
         } else { showNote("Moved to the Trash") }
     }
     /// Undo of Move to Trash: the file goes back to its folder and its place in the list.
@@ -938,7 +952,7 @@ struct MediaPlayerView:View {
                 if model.listShown { playlist.modifier(PanelSurface()).frame(width:listWidth).transition(.move(edge:.leading)) }
                 Spacer(minLength:0)
                 if model.adjustShown {
-                    AdjustPanel(model:model) { if let window { model.askToSave(in:window) } }.frame(width:Self.adjustWidth).modifier(PanelSurface()).onHover { pointerInAdjust=$0 }
+                    AdjustPanel(model:model).frame(width:Self.adjustWidth).modifier(PanelSurface()).onHover { pointerInAdjust=$0 }
                         .transition(.move(edge:.top).combined(with:.opacity))
                     Spacer(minLength:0)
                 }
@@ -1040,7 +1054,7 @@ struct MediaPlayerView:View {
                 HStack(spacing:6) {
                     toggle("arrow.up.left.and.arrow.down.right",on:false,help:"Full screen (F or double-click)") { NSApp.keyWindow?.toggleFullScreen(nil) }
                     // A song has no picture to adjust: the button keeps its place, greyed out.
-                    toggle("crop.rotate",on:model.adjustShown,help:"Adjust: rotate, brightness, crop (A)") { model.adjustShown.toggle() }
+                    toggle("crop.rotate",on:model.adjustShown,help:"Adjust: rotate, straighten, auto, crop (A)") { model.adjustShown.toggle() }
                         .disabled(!model.canZoom && !model.adjustShown)
                     toggle("gearshape",on:model.settingsShown,help:"Settings (⌘,)") { model.settingsShown.toggle() }
                 }.frame(maxWidth:.infinity,alignment:.trailing)
@@ -1155,7 +1169,7 @@ struct MediaPlayerView:View {
             .help("Drag to resize the list")
     }
     static let narrowest:CGFloat=220,widest:CGFloat=560,settingsWidth:CGFloat=340
-    static let adjustWidth:CGFloat=440
+    static let adjustWidth:CGFloat=300
     private var pointerInPanel:Bool { pointerInList || pointerInSettings || pointerInAdjust }
     /// Adjust sits between the playlist and Settings.
     private var adjustFits:Bool {
@@ -1382,6 +1396,7 @@ struct PlayPauseButton:View {
 struct PlaylistThumbnail:View {
     let url:URL
     let kind:PlayItem.Kind
+    var version=0
     @State private var thumbnail:NSImage?
     /// QuickLook thumbnails are small; keep the recent ones so scrolling back does not rebuild them.
     private static let cache:NSCache<NSURL,NSImage>={
@@ -1397,7 +1412,7 @@ struct PlaylistThumbnail:View {
             Color.primary.opacity(0.08)
             if let thumbnail { Image(nsImage:thumbnail).resizable().scaledToFill().allowsHitTesting(false) }
             else { Image(systemName:kind == .photo ? "photo":kind == .video ? "film":"music.note").font(.system(size:12)).foregroundStyle(.secondary) }
-        }.clipped().task(id:url) {
+        }.clipped().task(id:"\(version) \(url.path)") {
             if let cached=Self.cache.object(forKey:url as NSURL) {
                 if !Task.isCancelled { thumbnail=cached }
                 return
@@ -1442,11 +1457,11 @@ struct AnimatedImageView:NSViewRepresentable {
         var look=Look() {
             didSet {
                 guard oldValue != look else { return }
-                if oldValue.brightness != look.brightness || oldValue.auto != look.auto { colour() }
+                if oldValue.auto != look.auto { colour() }
                 if oldValue.shape != look.shape { needsLayout=true }
             }
         }
-        /// The photo as it was read. The image view shows it with its brightness and Auto.
+        /// The photo as it was read. The image view shows it with Auto.
         var picture:NSImage? { didSet { if oldValue !== picture { colour(now:true) } } }
         private var colouring:Task<Void,Never>?
         private var again=false
@@ -1759,7 +1774,7 @@ struct PlaylistRow:View {
         let current=model.navigator.current == index
         return Button { NSApp.keyWindow?.makeFirstResponder(nil);model.jump(to:index) } label:{
             HStack(spacing:10) {
-                PlaylistThumbnail(url:entry.url,kind:entry.kind).frame(width:44,height:32).clipShape(RoundedRectangle(cornerRadius:5))
+                PlaylistThumbnail(url:entry.url,kind:entry.kind,version:model.versions[entry.url] ?? 0).frame(width:44,height:32).clipShape(RoundedRectangle(cornerRadius:5))
                 Text(verbatim:model.title(index)).font(.system(size:12,weight:current ? .semibold:.regular)).lineLimit(1)
                 Spacer(minLength:0)
                 if hovering {

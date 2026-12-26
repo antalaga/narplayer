@@ -38,7 +38,7 @@ struct AmbientBackground:View {
     }
     /// A new glow for a new video, and for a new stage size: the glow is drawn for the picture's place on it.
     private struct Key:Equatable { let source:ObjectIdentifier?;let stage:CGSize;let look:Look }
-    /// How the picture lies on the stage. The glow follows a turn and a crop, but not the brightness.
+    /// How the picture lies on the stage. The glow follows a turn and a crop, but not Auto.
     private var place:Look { model.shownLook.shape }
 
     private var source:ObjectIdentifier? { model.item?.kind == .video ? model.player.map(ObjectIdentifier.init):nil }

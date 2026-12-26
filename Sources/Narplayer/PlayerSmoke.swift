@@ -155,14 +155,13 @@ import NarplayerCore
             for kind in [PlayItem.Kind.photo,.video] {
                 guard let index=model.navigator.items.firstIndex(where:{ $0.kind == kind }) else { continue }
                 model.jump(to:index);_=await state()
-                model.adjustShown=true;model.rotate(clockwise:true);model.look.brightness=0.5;await sleep(0.4)
+                model.adjustShown=true;model.rotate(clockwise:true);model.toggleAuto();for _ in 0..<50 { if model.look.auto != nil { break };await sleep(0.1) };await sleep(0.4)
                 shot("adjust-\(kind.rawValue)")
                 let coloured=kind == .video ? model.player?.currentItem?.videoComposition != nil:model.look.hasColour
                 let turned=model.look.turns
                 model.next();_=await state();let other=model.look == Look()
-                model.jump(to:index);_=await state();let kept=model.look.turns == turned && model.look.brightness == 0.5
+                model.jump(to:index);_=await state();let kept=model.look.turns == turned && model.look.auto != nil
                 // Auto, the crop frame, and a save beside the original: the new file has the shape on screen.
-                model.toggleAuto();for _ in 0..<50 { if model.look.auto != nil { break };await sleep(0.1) }
                 model.toggleCrop();let framed=model.cropping;model.look.crop=CGRect(x:0.25,y:0,width:0.5,height:1);await sleep(0.3);shot("crop-\(kind.rawValue)")
                 model.endCrop();await sleep(0.3);shot("cropped-\(kind.rawValue)")
                 let size=model.pictureSize ?? .zero,item=model.item!,target=FileManager.default.temporaryDirectory.appendingPathComponent("narplayer-\(UUID().uuidString)."+item.url.pathExtension)

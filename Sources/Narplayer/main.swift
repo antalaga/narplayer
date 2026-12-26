@@ -144,7 +144,7 @@ final class PlayerWindow:NSWindow {
     @objc func wholePicture(_ sender:Any?) { model.resetZoom() }
     @objc func rotateLeft(_ sender:Any?) { model.rotate(clockwise:false) }
     @objc func rotateRight(_ sender:Any?) { model.rotate(clockwise:true) }
-    @objc func savePicture(_ sender:Any?) { model.askToSave(in:self) }
+    @objc func savePicture(_ sender:Any?) { model.save() }
     @objc func toggleAdjust(_ sender:Any?) { model.adjustShown.toggle() }
     @objc func togglePlayback(_ sender:Any?) { model.togglePlay() }
     @objc func nextItem(_ sender:Any?) { model.next() }
@@ -392,7 +392,7 @@ final class RecentItems:NSDocumentController {
         F or double-click: full screen
         + − 0: zoom in, out, whole picture (also pinch or ⌘-scroll)
         R and ⇧R: rotate right and left
-        A: Adjust (rotate, straighten, brightness, auto, crop, save)
+        A: Adjust (rotate, straighten, auto, crop, save)
         Drag the picture: copy the file to Finder, Mail or Messages
         Click a song, or its side arrows: change the song view
         C: song colours (Soft, Night, Bright)
@@ -402,7 +402,7 @@ final class RecentItems:NSDocumentController {
 
         ⌘↑ ⌘↓: volume up or down, ⌥⌘↓: mute
         ⌘⌫: move the file to the Trash, ⌘Z: put it back
-        ⌘S: save the changed picture
+        ⌘S: save the changed picture (⌘Z brings the original back)
         ⌘C: copy the file (to paste in Finder, Mail or Messages)
         ⌘I: details of the file
         ⇧⌘R: show the file in Finder
