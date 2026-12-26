@@ -5,19 +5,19 @@
 </picture>
 </p>
 
-<h1 align="center">Photos, videos and music.<br>One beautiful window.</h1>
+<h1 align="center">Open one. Enjoy them all.</h1>
 
-<p align="center">Open one file, and the whole folder follows.<br>A fast, quiet player for the Mac, with nothing to set up and nothing to learn.</p>
+<p align="center">Photos, videos and music, in one simple Mac player.</p>
 
 <p align="center"><a href="https://github.com/antalaga/narplayer/releases/latest/download/Narplayer.dmg"><img src="docs/images/download.svg" width="230" alt="Download Nar Player for Mac"></a></p>
 
-<p align="center"><sub>Free and open source · macOS 13 or later · 4 MB</sub><br><a href="https://ozdel.eu/narplayer/"><strong>Try it in your browser</strong></a></p>
+<p align="center"><sub>Free · macOS 13 or later · 4 MB · <a href="https://ozdel.eu/narplayer/">Visit the website</a></sub></p>
 
 <p align="center"><img src="docs/images/hero.webp" width="860" alt="Nar Player showing a photo of mountains at sunset, with the playlist of the folder open at the side"></p>
 
-## One folder. One player.
+## No more switching apps
 
-On a Mac, a photo opens in one app, a video in another and a song in a third. Nar Player shows them all, one after another, in the same window with the same controls. Press **→** for the next file. That is all you need to know.
+Open one file. Press **→** to see the rest of the folder.
 
 <p align="center">
 <img src="docs/images/photo.webp" width="32%" alt="A photo in Nar Player">
@@ -25,9 +25,9 @@ On a Mac, a photo opens in one app, a video in another and a song in a third. Na
 <img src="docs/images/music.webp" width="32%" alt="A song in Nar Player, shown as a glass crystal that moves with the music">
 </p>
 
-## Good photos, one click away
+## Make photos look right
 
-**Straighten** levels a crooked photo. **Auto** brings back its light and colour, and works on videos too. **Save** keeps the same file name. The original goes to the Trash, and **⌘Z** brings it back.
+**Straighten** levels them. **Auto** fixes light and colour.
 
 <table>
 <tr>
@@ -36,15 +36,15 @@ On a Mac, a photo opens in one app, a video in another and a song in a third. Na
 </tr>
 </table>
 
-## Copy the text in a photo
+## Copy text from a photo
 
-A Wi-Fi password, an address, a line from a page: click the small symbol on the photo, select the text and copy it. Your Mac reads it by itself, so nothing is sent anywhere.
+Select it, copy it, done.
 
 <p align="center"><img src="docs/images/text.webp" width="640" alt="A photo of a café sign in Nar Player. The Wi-Fi password on the sign is selected, ready to copy"></p>
 
-## Music you can watch
+## See your music
 
-Fourteen scenes move with your song. Click the picture to change the scene, or show the album cover instead.
+Fourteen scenes that move with the song.
 
 <p align="center">
 <img src="docs/images/scene-aurora.webp" width="32%" alt="The Aurora scene: soft ribbons of green light">
@@ -52,25 +52,22 @@ Fourteen scenes move with your song. Click the picture to change the scene, or s
 <img src="docs/images/scene-songmap.webp" width="32%" alt="The Song Map scene: the whole song drawn as a circle">
 </p>
 
-## Full screen, without black bars
+## Fill the whole screen
 
-Press **F**. The colours of the photo or video flow past its edges and fill the screen with a soft glow of their own.
+No black bars, only a soft glow in the colours of your photo or video.
 
 <p align="center"><img src="docs/images/fullscreen.webp" width="760" alt="A tall photo in full screen. Its colours continue as a soft glow on both sides"></p>
 
-## Private and light
+## Yours alone
 
-- **Nothing leaves your Mac.** The app has no network code, no account and no tracking.
-- **Small and native.** It is a 4 MB download, built only with Apple's own frameworks.
-- **Your files stay where they are.** There is no library and no import.
+No account. No tracking. Nothing leaves your Mac.
 
 ## Install
 
-1. [Download Nar Player](https://github.com/antalaga/narplayer/releases/latest/download/Narplayer.dmg), open the file and drag **Narplayer** to **Applications**.
-2. Open it. The first time, macOS says that it cannot check the app. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
-3. Open any photo, video or song.
+1. [Download](https://github.com/antalaga/narplayer/releases/latest/download/Narplayer.dmg) and drag **Narplayer** to **Applications**.
+2. Open it. If macOS stops it, go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
-macOS shows this message because the app is not registered with Apple, which costs a yearly fee. The complete source code is here for anyone to read.
+macOS asks because this free app is not registered with Apple.
 
 <details>
 <summary><strong>Keyboard and trackpad</strong></summary>
@@ -134,11 +131,5 @@ scripts/build-app.sh release
 The app is written to `build/Narplayer.app`. [CONTRIBUTING](CONTRIBUTING.md) has the rest.
 
 </details>
-
-## Goes well with Nar
-
-[Nar](https://github.com/antalaga/nar) converts, edits and reads files right where they are, with one wheel. Its **Open** action plays your media in Nar Player.
-
-<br>
 
 <p align="center"><sub><a href="https://ozdel.eu/narplayer/">Website</a> · <a href="https://github.com/antalaga/narplayer/releases">Releases</a> · <a href="https://github.com/antalaga/narplayer/issues">Report a problem</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Security</a><br>Free under the <a href="LICENSE">Apache License 2.0</a>. No third-party code. See <a href="NOTICE">NOTICE</a>.</sub></p>

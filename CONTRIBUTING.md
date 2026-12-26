@@ -16,7 +16,7 @@ build/Narplayer.app/Contents/MacOS/Narplayer --player-smoke OUT FILE...
 
 - Playback stays native: AVFoundation and ImageIO only. Do not add ffmpeg or other
   converters or third-party libraries.
-- Keep the bundle identifier `com.antalaga.narplayer` and the app name. Nar finds
+- Keep the bundle identifier `com.antalaga.narplayer` and the app name. Other apps find
   Narplayer by them.
 - Raise `CFBundleVersion` in `Resources/Info.plist` for each change that ships.
 - One change per pull request. Features start with an issue.

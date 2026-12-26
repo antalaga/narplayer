@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="260" height="56" viewBox="0 0 260 56" role="img" aria-label="Download for Mac">
   <rect width="260" height="56" rx="28" fill="#C9264A"/>
   <g fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M42 18v14"/><path d="M36 27l6 6 6-6"/><path d="M34 38.5h16"/>
+    <path d="M50 18v14"/><path d="M44 27l6 6 6-6"/><path d="M42 38.5h16"/>
   </g>
-  <text x="64" y="34.5" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">Download for Mac</text>
+  <text x="72" y="34.5" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">Download for Mac</text>
 </svg>
