@@ -12,7 +12,9 @@ enum PanelAppearance: String, CaseIterable {
     case system, white, black
 
     static let key = "sidePanelAppearance"
-    var name: String { rawValue.capitalized }
+    var name: String { switch self { case .system: return "System"; case .white: return "Light"; case .black: return "Dark" } }
+    /// Nil follows the Mac.
+    var scheme: ColorScheme? { switch self { case .system: return nil; case .white: return .light; case .black: return .dark } }
 }
 
 /// The app's colour: a few to choose from, kept simple. Blue is the default.
@@ -90,7 +92,7 @@ enum PlayerSettings {
     /// and OUT-video.png, light or dark.
     static func draw(to output:URL,dark:Bool=false) {
         for page in SettingsView.Page.allCases {
-            let view=NSHostingView(rootView:SettingsView(page:page).themed().modifier(SidePanelSurface()))
+            let view=NSHostingView(rootView:SettingsView(page:page).themed().modifier(PanelSurface()))
             view.appearance=NSAppearance(named:dark ? .darkAqua:.aqua)
             view.frame=NSRect(x:0,y:0,width:MediaPlayerView.settingsWidth,height:620);view.layoutSubtreeIfNeeded()
             let window=NSWindow(contentRect:view.frame,styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
@@ -177,7 +179,7 @@ struct SettingsView:View {
                         }
                     }
                 }
-                setting("Side panels") {
+                setting("Panels") {
                     Choices(options:PanelAppearance.allCases.map { ($0,$0.name) },selection:$panelAppearance,perRow:3)
                 }
             }

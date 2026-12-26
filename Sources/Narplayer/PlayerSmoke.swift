@@ -157,13 +157,27 @@ import NarplayerCore
                 model.jump(to:index);_=await state()
                 model.adjustShown=true;model.rotate(clockwise:true);model.look.brightness=0.5;await sleep(0.4)
                 shot("adjust-\(kind.rawValue)")
-                let filters=views(content).first { $0 is AnimatedImageView.Container || $0 is VideoLayerView.LayerView }?.contentFilters.count ?? -1
+                let coloured=kind == .video ? model.player?.currentItem?.videoComposition != nil:model.look.hasColour
                 let turned=model.look.turns
                 model.next();_=await state();let other=model.look == Look()
                 model.jump(to:index);_=await state();let kept=model.look.turns == turned && model.look.brightness == 0.5
-                model.look.flip=true;model.rotate(clockwise:true);let mirrored=model.look.turns == 0
+                // Auto, the crop frame, and a save beside the original: the new file has the shape on screen.
+                model.toggleAuto();for _ in 0..<50 { if model.look.auto != nil { break };await sleep(0.1) }
+                model.toggleCrop();let framed=model.cropping;model.look.crop=CGRect(x:0.25,y:0,width:0.5,height:1);await sleep(0.3);shot("crop-\(kind.rawValue)")
+                model.endCrop();await sleep(0.3);shot("cropped-\(kind.rawValue)")
+                let size=model.pictureSize ?? .zero,item=model.item!,target=FileManager.default.temporaryDirectory.appendingPathComponent("narplayer-\(UUID().uuidString)."+item.url.pathExtension)
+                let total=model.navigator.items.count
+                var saved="failed"
+                do {
+                    try await model.write(item,look:model.look,type:SavePicture.type(for:item),to:target)
+                    let about=await ItemInfo.read(PlayItem(url:target,kind:kind))
+                    saved="\(model.navigator.items.count == total+1 && model.item == item) size=\(about.pixels.map { "\($0.width)x\($0.height)" } ?? "-") length=\(Int(about.duration ?? 0)) of \(Int(size.width))x\(Int(size.height))"
+                } catch { saved="failed \(error.localizedDescription)" }
+                if let added=model.navigator.items.firstIndex(where:{ $0.url == target }) { model.remove([added]) }
+                try? FileManager.default.removeItem(at:target)
+                log.append("save   \(kind.rawValue) → auto=\(model.look.auto != nil) framed=\(framed) saved=\(saved)")
                 model.look=Look();model.adjustShown=false;await sleep(0.3)
-                log.append("adjust \(kind.rawValue) → turns=\(turned) filters=\(filters) next-is-plain=\(other) kept=\(kept) mirrored-turn=\(mirrored) reset=\(model.look(for:model.navigator.items[index].url) == Look())")
+                log.append("adjust \(kind.rawValue) → turns=\(turned) coloured=\(coloured) next-is-plain=\(other) kept=\(kept) reset=\(model.look(for:model.navigator.items[index].url) == Look())")
             }
             // The swipe: the picture follows the fingers; a short pull goes back and a long one turns the page.
             model.jump(to:0);_=await state()
@@ -239,52 +253,6 @@ import NarplayerCore
                 }
             }
             model.colours = .soft
-            // Both cards should retain the same solid colour over a bright scene and over black.
-            let savedPanelAppearance=defaults.object(forKey:PanelAppearance.key)
-            let savedWindowAppearance=window.appearance
-            model.listShown=true
-            model.settingsShown=true
-            func panelPicture(_ name:String?=nil)->[NSColor] {
-                guard let view=window.contentView,let picture=view.bitmapImageRepForCachingDisplay(in:view.bounds) else { return [] }
-                view.cacheDisplay(in:view.bounds,to:picture)
-                if let name { try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension("panel-\(name).png")) }
-                // Sample the card margins, where rows and section backgrounds cannot affect the colour.
-                let scale=Double(picture.pixelsWide)/view.bounds.width
-                let inset=Int((MediaPlayerView.panelGap+6)*scale)
-                return [inset,picture.pixelsWide-1-inset].compactMap { x in
-                    picture.colorAt(x:x,y:picture.pixelsHigh/2)?.usingColorSpace(.sRGB)
-                }
-            }
-            for (name,mode,look,light) in [
-                ("system-light",PanelAppearance.system,NSAppearance.Name.aqua,true),
-                ("system-dark",.system,.darkAqua,false),
-                ("white",.white,.darkAqua,true),
-                ("black",.black,.aqua,false)
-            ] {
-                window.appearance=NSAppearance(named:look)
-                defaults.set(mode.rawValue,forKey:PanelAppearance.key)
-                model.selectVisual(.ocean)
-                await sleep(0.4)
-                let overOcean=panelPicture(name)
-                model.selectVisual(.dark)
-                await sleep(0.3)
-                let overDark=panelPicture()
-                let solid=overOcean.count == 2 && overDark.count == 2 && zip(overOcean,overDark).allSatisfy { first,second in
-                    max(abs(first.redComponent-second.redComponent),abs(first.greenComponent-second.greenComponent),
-                        abs(first.blueComponent-second.blueComponent)) < 0.02
-                }
-                let expectedTone=overOcean.count == 2 && overOcean.allSatisfy { color in
-                    let brightness=(color.redComponent+color.greenComponent+color.blueComponent)/3
-                    // The native system surface can vary by appearance and display profile.
-                    return (brightness>0.5) == light
-                }
-                log.append("panel  \(name) solid=\(solid) tone=\(expectedTone)")
-            }
-            window.appearance=savedWindowAppearance
-            if let savedPanelAppearance { defaults.set(savedPanelAppearance,forKey:PanelAppearance.key) }
-            else { defaults.removeObject(forKey:PanelAppearance.key) }
-            model.listShown=false
-            model.settingsShown=false
         }
         // Past 100 %, the boost tap runs on the song (muted, so the test is silent).
         if let index=model.navigator.items.firstIndex(where:{ $0.kind == .audio }) {

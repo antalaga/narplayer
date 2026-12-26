@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVFoundation
+import NarplayerCore
 
 /// The video picture as a plain player layer. A layer keeps playing under any layout.
 struct VideoLayerView:NSViewRepresentable {
@@ -11,30 +12,34 @@ struct VideoLayerView:NSViewRepresentable {
     var onPlayback:(Bool)->Void = {_ in}
     /// The player's zoom and pan (the editors leave it at none).
     var zoom=ZoomTransform()
-    /// Turned, mirrored or brighter, as chosen in Adjust.
+    /// Turned, cropped or brighter, as chosen in Adjust.
     var look=Look()
     /// A still of the first frame, shown until the video has a frame of its own (when the window opens).
     var poster:NSImage?=nil
     final class LayerView:NSView {
         let playerLayer=AVPlayerLayer()
+        /// Cuts the picture to the crop.
+        private let clip=CALayer()
+        private var sizeWatch:NSKeyValueObservation?
+        /// A crop needs the shape of the video, which is known only after it starts to load.
+        func watchSize(_ player:AVPlayer) {
+            sizeWatch=player.observe(\.currentItem?.presentationSize) { [weak self] _,_ in DispatchQueue.main.async { if let look=self?.look,look.crop != nil || look.tilt != 0 { self?.needsLayout=true } } }
+        }
         var zoom=ZoomTransform() { didSet { if oldValue != zoom { zoom.apply(to:layer,bounds:bounds) } } }
         var rotation=0 { didSet { if oldValue != rotation { needsLayout=true } } }
         var flip=false { didSet { if oldValue != flip { needsLayout=true } } }
         var look=Look() {
             didSet {
                 guard oldValue != look else { return }
-                // This view mirrors first and then turns; a look turns first.
-                rotation=(look.flip ? -look.turns:look.turns)*90;flip=look.flip
-                let filters=look.filters
-                if !filters.isEmpty { layerUsesCoreImageFilters=true }
-                contentFilters=filters
+                rotation=look.turns*90
+                if oldValue.shape != look.shape { needsLayout=true }
             }
         }
         private var readyWatch:NSKeyValueObservation?
         /// The still lies under the player layer, which covers it with the same picture once it can.
         func showPoster(_ image:NSImage?) {
-            // The still lies flat, so it is not shown for a turned video.
-            guard let image,look.turns == 0,!look.flip,!playerLayer.isReadyForDisplay,let still=image.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return }
+            // The still lies flat, so it is not shown for a turned or cropped video.
+            guard let image,look.shape == Look(),!playerLayer.isReadyForDisplay,let still=image.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return }
             layer?.contentsGravity = .resizeAspect;layer?.contents=still
             readyWatch=playerLayer.observe(\.isReadyForDisplay,options:[.new]) { [weak self] layer,_ in
                 guard layer.isReadyForDisplay else { return }
@@ -48,7 +53,7 @@ struct VideoLayerView:NSViewRepresentable {
         override init(frame:NSRect) {
             super.init(frame:frame)
             wantsLayer=true;layer=CALayer();layer?.masksToBounds=true
-            playerLayer.videoGravity = .resizeAspect;layer?.addSublayer(playerLayer)
+            playerLayer.videoGravity = .resizeAspect;clip.masksToBounds=true;clip.addSublayer(playerLayer);layer?.addSublayer(clip)
         }
         required init?(coder:NSCoder) { fatalError() }
         override func hitTest(_ point:NSPoint)->NSView? { nil }
@@ -56,10 +61,16 @@ struct VideoLayerView:NSViewRepresentable {
             super.layout()
             CATransaction.begin();CATransaction.setDisableActions(true)
             let turned=(rotation%180+180)%180 != 0
-            playerLayer.bounds=turned ? CGRect(x:0,y:0,width:bounds.height,height:bounds.width):bounds
-            playerLayer.position=CGPoint(x:bounds.midX,y:bounds.midY)
+            var room=bounds,window=bounds
+            if look.crop != nil || look.tilt != 0,let size=playerLayer.player?.currentItem?.presentationSize,size.width>0,size.height>0 {
+                (window,room)=Crop.place(turned ? CGSize(width:size.height,height:size.width):size,crop:look.crop ?? Crop.whole,in:bounds)
+                let grow=Straighten.cover(room.size,degrees:look.tilt);room=room.insetBy(dx:room.width*(1-grow)/2,dy:room.height*(1-grow)/2)
+            }
+            clip.frame=window
+            playerLayer.bounds=CGRect(x:0,y:0,width:turned ? room.height:room.width,height:turned ? room.width:room.height)
+            playerLayer.position=CGPoint(x:room.midX,y:room.midY)
             // Flip first, then turn clockwise, as the export does.
-            var transform=CATransform3DMakeRotation(-CGFloat(rotation) * .pi/180,0,0,1)
+            var transform=CATransform3DMakeRotation(-(CGFloat(rotation)+look.tilt) * .pi/180,0,0,1)
             if flip { transform=CATransform3DScale(transform,-1,1,1) }
             playerLayer.transform=transform
             CATransaction.commit()
@@ -69,11 +80,11 @@ struct VideoLayerView:NSViewRepresentable {
     func makeCoordinator()->PlaybackObserver { PlaybackObserver() }
     func makeNSView(context:Context)->LayerView {
         let view=LayerView();view.setAccessibilityElement(false)
-        view.playerLayer.player=player;view.rotation=rotation;view.flip=flip;view.look=look;view.showPoster(poster)
+        view.playerLayer.player=player;view.watchSize(player);view.rotation=rotation;view.flip=flip;view.look=look;view.showPoster(poster)
         context.coordinator.observe(player,onTime:onTime,onPlayback:onPlayback);return view
     }
     func updateNSView(_ view:LayerView,context:Context) {
-        if view.playerLayer.player !== player { view.playerLayer.player=player }
+        if view.playerLayer.player !== player { view.playerLayer.player=player;view.watchSize(player) }
         if look == Look(),view.look == look { view.rotation=rotation;view.flip=flip }
         view.look=look;view.zoom=zoom
         if view.layer?.contents == nil { view.showPoster(poster) }

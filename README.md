@@ -63,13 +63,14 @@ There is no network code, no account and no analytics. It cannot send anything.
 | ↑ ↓ | Jump forward or back (press again to jump further) |
 | F or double-click | Full screen |
 | + − 0 | Zoom in, out, whole picture |
-| R / ⇧R | Rotate right / left (only the view) |
-| A | Adjust: rotate, mirror, brightness, contrast, colour |
+| R / ⇧R | Rotate right / left |
+| A | Adjust: rotate, straighten, brightness, auto, crop, save |
 | Drag the picture | Copy the file to Finder, Mail or Messages |
 | Esc | Leave full screen, close the volume or the list |
 | ⌘↑ ⌘↓ | Volume up or down |
 | ⌥⌘↓ | Mute |
 | ⌘⌫ | Move the file to the Trash (⌘Z puts it back) |
+| ⌘S | Save the changed picture |
 | ⌘C | Copy the file |
 | ⌘I | Details of the file |
 | ⇧⌘R | Show the file in Finder |
