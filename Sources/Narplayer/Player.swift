@@ -157,8 +157,15 @@ private final class CachedPicture {
     /// "3 / 12": the place in the list. The arrows go around: after the last item comes the first.
     var counter:String { let place=navigator.place;return "\(place.index) / \(place.count)" }
 
-    func next() { if navigator.next() { load() } }
-    func previous() { if navigator.previous() { load() } }
+    func next() { step { $0.next() } wrapped:{ $0<$1 } }
+    func previous() { step { $0.previous() } wrapped:{ $0>$1 } }
+    /// Going around the end of the list shows the new place for a moment, so the jump is not a surprise.
+    private func step(_ move:(inout PlayNavigator)->Bool,wrapped:(Int,Int)->Bool) {
+        let before=navigator.current
+        guard move(&navigator) else { return }
+        load()
+        if !shuffle,navigator.place.count>2,let before,let now=navigator.current,wrapped(now,before) { showNote(counter) }
+    }
     /// A found item can be outside the filter; then the filter goes back to All so the arrows reach it.
     func jump(to index:Int) {
         guard navigator.items.indices.contains(index) else { return }
@@ -236,6 +243,16 @@ private final class CachedPicture {
         if before == nil { load() }
         readInfo()
     }
+    /// Files dropped on the picture: they join the list and the first one shows at once.
+    func play(_ urls:[URL]) { Task { await playAsync(urls) } }
+    func playAsync(_ urls:[URL]) async {
+        let items=await Task.detached(priority:.userInitiated) { MediaPlaylist.items(from:urls) }.value
+        guard !closed else { return }
+        guard let first=items.first?.url.standardizedFileURL else { showNote("Nothing to play here");return }
+        navigator.append(items)
+        if let index=navigator.items.firstIndex(where:{ $0.url.standardizedFileURL == first }) { jump(to:index) }
+        readInfo()
+    }
     /// The list becomes these items (a Finder selection that came in parts). The item on screen stays.
     func replaceList(_ items:[PlayItem]) {
         guard !closed,!items.isEmpty else { return }
@@ -252,12 +269,15 @@ private final class CachedPicture {
     func remove(_ indices:Set<Int>) {
         if navigator.remove(indices) { load() }
     }
-    /// Moves the item's file to the Trash and takes it out of the list. The file can be put back from the Trash.
+    /// The window's undo manager, for ⌘Z after Move to Trash.
+    weak var undoManager:UndoManager?
+    /// Moves the item's file to the Trash and takes it out of the list. ⌘Z puts it back.
     func moveToTrash(_ index:Int) {
         guard navigator.items.indices.contains(index) else { return }
-        let url=navigator.items[index].url
+        let entry=navigator.items[index],url=entry.url,shown=navigator.current == index
+        var trashed:NSURL?
         do {
-            try FileManager.default.trashItem(at:url,resultingItemURL:nil)
+            try FileManager.default.trashItem(at:url,resultingItemURL:&trashed)
         } catch {
             let alert=NSAlert();alert.alertStyle = .warning
             alert.messageText="“\(url.lastPathComponent)” could not be moved to the Trash."
@@ -266,7 +286,30 @@ private final class CachedPicture {
         }
         // Find the item again: the list can change while the file moves.
         if let now=navigator.items.firstIndex(where:{ $0.url == url }) { remove([now]) }
-        showNote("Moved to the Trash")
+        if let trashed=trashed as URL?,let undoManager {
+            undoManager.registerUndo(withTarget:self) { model in
+                MainActor.assumeIsolated { model.putBack(entry,from:trashed,at:index,show:shown) }
+            }
+            undoManager.setActionName("Move to Trash")
+            showNote("Moved to the Trash  ·  ⌘Z to undo",seconds:2.5)
+        } else { showNote("Moved to the Trash") }
+    }
+    /// Undo of Move to Trash: the file goes back to its folder and its place in the list.
+    private func putBack(_ entry:PlayItem,from trashed:URL,at index:Int,show:Bool) {
+        guard !closed else { return }
+        do {
+            try FileManager.default.moveItem(at:trashed,to:entry.url)
+        } catch {
+            let alert=NSAlert();alert.alertStyle = .warning
+            alert.messageText="“\(entry.url.lastPathComponent)” could not be put back."
+            alert.informativeText=error.localizedDescription
+            alert.runModal();return
+        }
+        let empty=navigator.current == nil
+        let place=navigator.insert(entry,at:index)
+        if show || empty { jump(to:place) }
+        readInfo()
+        showNote("Put back")
     }
     /// Volume up or down by `step`, with a short note on screen. A change of volume ends mute.
     /// It stops at 100 %; pushing up a couple more times goes louder, up to 200 % (see VolumeGate).
@@ -417,9 +460,9 @@ private final class CachedPicture {
         var next=ZoomTransform(scale:zoom.scale,offset:CGSize(width:zoom.offset.width+delta.width,height:zoom.offset.height+delta.height),animated:false)
         next.clamp(to:stageFrame.size);zoom=next
     }
-    func showNote(_ text:String) {
+    func showNote(_ text:String,seconds:Double=0.9) {
         jumpNote=text
-        noteTask?.cancel();noteTask=Task { try? await Task.sleep(nanoseconds:900_000_000);if !Task.isCancelled { jumpNote=nil } }
+        noteTask?.cancel();noteTask=Task { try? await Task.sleep(nanoseconds:UInt64(seconds*1_000_000_000));if !Task.isCancelled { jumpNote=nil } }
     }
 
     /// Shows the current item in the view that fits its kind.
@@ -707,6 +750,7 @@ struct MediaPlayerView:View {
     @State private var windowWidth:CGFloat=0
     @State private var resizing=false
     @State private var dropTarget=false
+    @State private var stageDropTarget=false
     @State private var volumeShown=false
     /// The arrows and title of a song view. They fade a moment after the pointer stops.
     @State private var arrowsShown=false
@@ -740,6 +784,7 @@ struct MediaPlayerView:View {
                         let step=CGSize(width:drag.translation.width-dragSoFar.width,height:drag.translation.height-dragSoFar.height)
                         dragSoFar=drag.translation;model.pan(by:step)
                     }.onEnded { _ in dragSoFar = .zero },including:model.zoom.scale>1 ? .all:.subviews)
+                    .contextMenu { itemMenu }
                 if model.preparing { DelayedSpinner() }
                 if let failure=model.failure {
                     VStack(spacing:8) { Image(systemName:"exclamationmark.triangle").font(.system(size:30));Text(verbatim:failure).font(.system(size:13)) }
@@ -758,6 +803,11 @@ struct MediaPlayerView:View {
                         .opacity(arrowsShown ? 1:0).allowsHitTesting(arrowsShown)
                 }
             }.frame(minWidth:0,maxWidth:.infinity).clipped()
+            // Files dropped on the picture show at once and join the list.
+            .onDrop(of:[UTType.fileURL],isTargeted:$stageDropTarget) { providers in
+                Self.fileURLs(providers) { urls in model.play(urls) };return true
+            }
+            .overlay { if stageDropTarget { RoundedRectangle(cornerRadius:14,style:.continuous).strokeBorder(.tint,lineWidth:3).padding(8).allowsHitTesting(false) } }
             .overlay(alignment: .top) {
                 if model.item?.kind == .audio, !model.title.isEmpty {
                     Text(verbatim: model.title)
@@ -809,8 +859,9 @@ struct MediaPlayerView:View {
             model.changeVolume(by:amount);return true
         }))
         // Minimize keeps the player going; only closing the window stops it (see PlayerWindows).
-        .onAppear { updateBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { model.listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
+        .onAppear { introduceBar();if openList { var plain=Transaction();plain.disablesAnimations=true;withTransaction(plain) { model.listShown=true } };if PlayerProbe.active { PlayerProbe.model=model } }
         .onChange(of:volumeShown) { _ in updateBar() }
+        .onChange(of:model.item?.kind) { kind in if kind == .photo { volumeShown=false } }
         // A closed list must not leave the pointer marked inside it, or swipes and the scroll wheel stop working.
         .onChange(of:model.listShown) { shown in
             if shown { makeRoom(keepList:true) } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
@@ -841,34 +892,41 @@ struct MediaPlayerView:View {
         }
     }
     var controls:some View {
-        // Every control keeps its place for photos, videos and songs: the slim time row is always there
-        // (hidden for photos), and the two sides share the width equally so the middle stays centered.
-        let timed=model.item.map { $0.kind != .photo } == true && model.duration>0
+        // The bar shows only what the item can use: a photo has no time row, play button or volume. The bar
+        // sits on the bottom edge and the arrows keep the same distance, so the buttons never move from
+        // under the pointer when a photo follows a video.
+        let isPhoto=model.item?.kind == .photo
+        let timed = !isPhoto && model.item != nil && model.duration>0
         let isAudio=model.item?.kind == .audio
         let labelColor:Color=isAudio ? .white:.primary
-        // A button with nothing to do is greyed out and does not react: one item has no previous or next.
-        // Shuffle is in Settings › General.
-        let canStep=model.navigator.place.count>1
+        // One item has no previous or next, so the arrows and the counter are not there. At the end of a list
+        // that does not repeat, an arrow is greyed out. Shuffle is in Settings › General.
+        let place=model.navigator.place,canStep=place.count>1
+        // Room for the play button, or for the longest counter of this list.
+        let middle=max(56,CGFloat(String(place.count).count*2)*9+20)
+        let counter=Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(labelColor.opacity(0.85))
+            .lineLimit(1).accessibilityLabel("\(place.index) of \(place.count)")
         return VStack(spacing:4) {
             if timed {
                 PlaybackTimeRow(clock:model.clock,duration:model.duration,labelColor:labelColor,seek:{ model.seek($0) })
-            } else {
+            } else if !isPhoto {
                 Color.clear.frame(height:22)
             }
             HStack(spacing:0) {
                 HStack(spacing:6) {
                     toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
-                    Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(labelColor.opacity(0.85)).padding(.leading,4)
+                    if canStep,!isPhoto { counter.padding(.leading,4) }
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 HStack(spacing:10) {
-                    Button { model.previous() } label:{ Image(systemName:"backward.fill").font(.system(size:18)).frame(width:42,height:34) }
-                        .help("Previous (← or swipe right)").disabled(!canStep || !model.navigator.hasPrevious)
-                    PlayPauseButton(clock:model.clock,enabled:model.item != nil && model.item?.kind != .photo) { model.togglePlay() }
-                    Button { model.next() } label:{ Image(systemName:"forward.fill").font(.system(size:18)).frame(width:42,height:34) }
-                        .help("Next (→ or swipe left)").disabled(!canStep || !model.navigator.hasNext)
+                    if canStep { stepButton(forward:false,photo:isPhoto) }
+                    Group {
+                        if !isPhoto { PlayPauseButton(clock:model.clock,enabled:model.item != nil) { model.togglePlay() } }
+                        else if canStep { counter }
+                    }.frame(width:middle,height:38)
+                    if canStep { stepButton(forward:true,photo:isPhoto) }
                 }
                 HStack(spacing:6) {
-                    volumeControl
+                    if !isPhoto { volumeControl }
                     toggle("arrow.up.left.and.arrow.down.right",on:false,help:"Full screen (F or double-click)") { NSApp.keyWindow?.toggleFullScreen(nil) }
                     toggle("gearshape",on:model.settingsShown,help:"Settings (⌘,)") { model.settingsShown.toggle() }
                 }.frame(maxWidth:.infinity,alignment:.trailing)
@@ -881,7 +939,29 @@ struct MediaPlayerView:View {
         .padding(.horizontal,20).padding(.bottom,18)
         .environment(\.colorScheme,isAudio ? .dark:colorScheme)
     }
-    /// The items in the selection, with a filter. A click plays an item.
+    /// Previous or next. Photos turn like pages (‹ ›); videos and songs use the usual skip signs (|◀ ▶|).
+    func stepButton(forward:Bool,photo:Bool)->some View {
+        let symbol=photo ? (forward ? "chevron.right":"chevron.left"):(forward ? "forward.end.fill":"backward.end.fill")
+        return Button { if forward { model.next() } else { model.previous() } } label:{
+            Image(systemName:symbol).font(.system(size:photo ? 19:17,weight:.semibold)).frame(width:42,height:38)
+        }
+            .help(forward ? "Next (→ or swipe left)":"Previous (← or swipe right)").accessibilityLabel(forward ? "Next":"Previous")
+            .disabled(forward ? !model.navigator.hasNext:!model.navigator.hasPrevious)
+    }
+    /// A right-click on the picture: the commands for the file on screen.
+    @ViewBuilder var itemMenu:some View {
+        if model.item != nil {
+            let window=NSApp.windows.compactMap { $0 as? PlayerWindow }.first { $0.model === model }
+            Button("Copy") { window?.copy(nil) }
+            Button("Show in Finder") { window?.showInFinder(nil) }
+            Button("Metadata") { window?.showInfo(nil) }
+            Divider()
+            Button(model.listShown ? "Hide Playlist":"Show Playlist") { model.listShown.toggle() }
+            Button(model.fullScreen ? "Leave Full Screen":"Enter Full Screen") { window?.toggleFullScreen(nil) }
+            Divider()
+            Button("Move to Trash") { window?.moveToTrash(nil) }
+        }
+    }
     /// Settings, on the right side: the same pages as the playlist's look, closed with × or Esc.
     var settingsPanel:some View {
         VStack(spacing:0) {
@@ -894,6 +974,7 @@ struct MediaPlayerView:View {
         .foregroundStyle(.primary)
         .onHover { pointerInSettings=$0 }
     }
+    /// The items in the selection, with a filter. A click plays an item.
     var playlist:some View {
         VStack(alignment:.leading,spacing:0) {
             VStack(spacing:10) {
@@ -998,13 +1079,11 @@ struct MediaPlayerView:View {
     static func filterTitle(_ filter:PlayFilter)->String {
         switch filter { case .all:return "All";case .photos:return "Photos";case .audio:return "Audio";case .videos:return "Videos" }
     }
-    /// One speaker button. A click opens a small slider above it. For photos it is hidden but keeps its place.
+    /// One speaker button. A click opens a small slider above it. Photos have no sound, so it is not there.
     var volumeControl:some View {
-        let sound=model.item?.kind != .photo
-        return Button { volumeShown.toggle() } label:{
+        Button { volumeShown.toggle() } label:{
             Image(systemName:speakerSymbol).font(.system(size:16,weight:.semibold)).frame(width:36,height:32)
         }.help("Volume").accessibilityLabel("Volume")
-            .opacity(sound ? 1:0).disabled(!sound)
             .popover(isPresented:$volumeShown,arrowEdge:.top) {
                 VStack(spacing:10) {
                     Text(verbatim:"\(Int((model.muted ? 0:model.volume)*100))%").font(.system(size:11,weight:.medium).monospacedDigit()).foregroundStyle(.secondary)
@@ -1053,6 +1132,17 @@ struct MediaPlayerView:View {
     }
     /// The height of the bottom strip that shows the bar: the bar itself and some room above it.
     static let barZone:CGFloat=120
+    /// A new window shows the bar for a moment, so people know where it is. Then it hides as usual.
+    func introduceBar() {
+        updateBar()
+        guard !controlsShown else { return }
+        controlsShown=true
+        hideTask=Task {
+            try? await Task.sleep(nanoseconds:2_500_000_000)
+            guard !Task.isCancelled else { return }
+            hideTask=nil;controlsShown=false
+        }
+    }
     /// Shows the bar at once when the pointer is near it, on it, or the volume is open. Otherwise it fades
     /// a moment after the pointer leaves. Keys and the scroll wheel do not show it.
     func updateBar() {
@@ -1120,11 +1210,16 @@ struct PlaybackTimeRow:View {
     let duration:Double
     let labelColor:Color
     let seek:(Double)->Void
+    /// The right side shows the length, or the time left after a click. It is remembered.
+    @AppStorage("playerTimeLeft") private var timeLeft=false
     var body:some View {
         HStack(spacing:10) {
-            Text(verbatim:clockText(clock.time)).foregroundStyle(labelColor.opacity(0.8)).frame(minWidth:40,alignment:.trailing)
+            Text(verbatim:clockText(clock.time)).foregroundStyle(labelColor.opacity(0.8)).frame(minWidth:46,alignment:.trailing)
             Slider(value:Binding(get:{ min(clock.time,duration) },set:seek),in:0...max(0.1,duration)).controlSize(.regular)
-            Text(verbatim:clockText(duration)).foregroundStyle(labelColor.opacity(0.8)).frame(minWidth:40,alignment:.leading)
+            Button { timeLeft.toggle() } label:{
+                Text(verbatim:timeLeft ? "−"+clockText(duration-clock.time):clockText(duration)).foregroundStyle(labelColor.opacity(0.8))
+                    .frame(minWidth:46,alignment:.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(timeLeft ? "Time left. Click for the length.":"Length. Click for the time left.")
         }.font(.system(size:12,weight:.semibold).monospacedDigit()).frame(height:22).padding(.horizontal,6)
     }
     func clockText(_ seconds:Double)->String {

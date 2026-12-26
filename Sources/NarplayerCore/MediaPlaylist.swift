@@ -246,6 +246,19 @@ public struct PlayNavigator:Sendable {
         if current == nil { current=visible.first;restartHistory() }
         return fresh.count
     }
+    /// Puts one item back at its place in the list (undo). The current item and the shuffle path stay.
+    /// Returns its place; an item already in the list is not added again.
+    @discardableResult public mutating func insert(_ item:PlayItem,at index:Int)->Int {
+        let target=item.url.standardizedFileURL
+        if let there=items.firstIndex(where:{ $0.url.standardizedFileURL == target }) { return there }
+        let place=max(0,min(index,items.count))
+        items.insert(item,at:place)
+        let moved={ (old:Int) in old >= place ? old+1:old }
+        history=history.map(moved);seen=Set(seen.map(moved));current=current.map(moved)
+        refreshVisible()
+        if current == nil { current=place;restartHistory() }
+        return place
+    }
     /// Takes items out of the list (the files stay). When the current item goes, the next one in the list
     /// becomes current (or the one before, at the end). Returns true when the current item changed.
     @discardableResult public mutating func remove(_ indices:Set<Int>)->Bool {

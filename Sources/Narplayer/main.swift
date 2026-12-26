@@ -31,6 +31,7 @@ final class PlayerWindow:NSWindow {
             self?.title=url?.lastPathComponent ?? "Narplayer";self?.representedURL=url
         }
         acceptsMouseMovedEvents=true
+        model.undoManager=undoManager
         // A new colour in Settings repaints the window at once.
         themeWatch=NotificationCenter.default.addObserver(forName:UserDefaults.didChangeNotification,object:nil,queue:.main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -100,6 +101,9 @@ final class PlayerWindow:NSWindow {
             let point=NSEvent.mouseLocation
             if NSMouseInRect(point,self.frame,false),point.y>self.frame.maxY-40,point.x<self.frame.minX+100 { return }
             self.setButtons(false)
+            // In full screen the resting pointer hides too, but not over the bar or an open panel.
+            if self.isKeyWindow,self.styleMask.contains(.fullScreen),!self.model.listShown,!self.model.settingsShown,
+               point.y>self.frame.minY+MediaPlayerView.barZone { NSCursor.setHiddenUntilMouseMoves(true) }
         }
     }
 
@@ -384,9 +388,11 @@ final class RecentItems:NSDocumentController {
         Click a song, or its side arrows: change the song view
         C: song colours (Soft, Night, Bright)
         Esc: leave full screen, close the volume or the list
+        Right-click: commands for the file on screen
+        Drop files on the picture: show them now. On the list: add them at the end
 
         ⌘↑ ⌘↓: volume up or down, ⌥⌘↓: mute
-        ⌘⌫: move the file to the Trash
+        ⌘⌫: move the file to the Trash, ⌘Z: put it back
         ⌘C: copy the file (to paste in Finder, Mail or Messages)
         ⌘I: details of the file
         ⇧⌘R: show the file in Finder

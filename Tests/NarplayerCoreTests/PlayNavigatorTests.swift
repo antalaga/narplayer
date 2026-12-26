@@ -160,4 +160,28 @@ final class PlayNavigatorTests:XCTestCase {
         n.setFilter(.videos)
         XCTAssertEqual(n.visible,[1,2])
     }
+    func testInsertPutsARemovedItemBack() {
+        var n=PlayNavigator(items:items)
+        n.jump(to:3);n.remove([1])
+        XCTAssertEqual(n.item,items[3])
+        XCTAssertEqual(n.insert(items[1],at:1),1)
+        XCTAssertEqual(n.items,items)
+        XCTAssertEqual(n.item,items[3],"The item on screen stays.")
+        XCTAssertEqual(n.visible,Array(items.indices))
+        XCTAssertEqual(n.insert(items[1],at:5),1,"An item in the list is not added twice.")
+        XCTAssertEqual(n.items.count,items.count)
+    }
+    func testInsertIntoAnEmptyListAndPastTheEnd() {
+        var n=PlayNavigator(items:[items[0]])
+        n.remove([0]);XCTAssertNil(n.item)
+        XCTAssertEqual(n.insert(items[0],at:4),0)
+        XCTAssertEqual(n.item,items[0])
+    }
+    func testInsertKeepsTheShufflePath() {
+        var n=PlayNavigator(items:items,shuffle:true,random:{ _ in 0 })
+        n.next();n.next();XCTAssertEqual(n.item,items[2])
+        n.remove([0]);n.insert(items[0],at:0)
+        XCTAssertEqual(n.item,items[2])
+        XCTAssertTrue(n.previous());XCTAssertEqual(n.item,items[1])
+    }
 }

@@ -101,6 +101,21 @@ import NarplayerCore
         log.append("add new file → \(model.navigator.items.count) items, still \(model.item?.url.lastPathComponent ?? "-") (was \(playing))")
         if let current=model.navigator.current { model.remove([current]) }
         log.append("remove current → "+(await state()))
+        // Files dropped on the picture show at once. Move to Trash and ⌘Z: the file and its row come back.
+        let dropped=folder.appendingPathComponent("dropped.\(copy.pathExtension)")
+        try? FileManager.default.copyItem(at:copy,to:dropped)
+        await model.playAsync([dropped])
+        log.append("drop → shown=\(model.item?.url.lastPathComponent == dropped.lastPathComponent) "+(await state()))
+        if let index=model.navigator.current,model.item?.url.lastPathComponent == dropped.lastPathComponent {
+            let count=model.navigator.items.count
+            model.moveToTrash(index)
+            let gone = !FileManager.default.fileExists(atPath:dropped.path) && model.navigator.items.count == count-1
+            await sleep(0.3)
+            let sent=NSApp.windows.first(where:{ $0 is PlayerWindow })?.tryToPerform(Selector(("undo:")),with:nil) ?? false
+            await sleep(0.3)
+            log.append("trash → gone=\(gone) undo sent=\(sent) back=\(FileManager.default.fileExists(atPath:dropped.path)) shown=\(model.item?.url.lastPathComponent == dropped.lastPathComponent) items=\(model.navigator.items.count == count)")
+            if let index=model.navigator.current { model.remove([index]) }
+        }
         model.listShown=true
         model.readInfo()
         for _ in 0..<50 { if model.info.count >= model.navigator.items.count { break };await sleep(0.1) }

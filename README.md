@@ -66,7 +66,7 @@ There is no network code, no account and no analytics. It cannot send anything.
 | Esc | Leave full screen, close the volume or the list |
 | ⌘↑ ⌘↓ | Volume up or down |
 | ⌥⌘↓ | Mute |
-| ⌘⌫ | Move the file to the Trash |
+| ⌘⌫ | Move the file to the Trash (⌘Z puts it back) |
 | ⌘C | Copy the file |
 | ⌘I | Details of the file |
 | ⇧⌘R | Show the file in Finder |
