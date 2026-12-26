@@ -5,7 +5,7 @@
 </picture>
 </p>
 
-<h1 align="center">Open one. Enjoy them all.</h1>
+<h1 align="center">All your media, in one window.</h1>
 
 <p align="center">Photos, videos and music, in one simple Mac player.</p>
 
@@ -121,7 +121,7 @@ To check a download, compare the result of `shasum -a 256 Narplayer.dmg` with `S
 <summary><strong>Build from source</strong></summary>
 <br>
 
-You need macOS 13 or later, Xcode and Swift 6.
+You need Xcode 26 or later.
 
 ```sh
 swift test
