@@ -17,6 +17,15 @@ enum PanelAppearance: String, CaseIterable {
     var scheme: ColorScheme? { switch self { case .system: return nil; case .white: return .light; case .black: return .dark } }
 }
 
+/// How large the playlist, Settings and Adjust are. The control bar always keeps its size.
+enum PanelSize:String,CaseIterable {
+    case small,medium,large
+    static let key="panelSize"
+    static var current:PanelSize { PanelSize(rawValue:UserDefaults.standard.string(forKey:key) ?? "") ?? .medium }
+    var name:String { switch self { case .small:return "Small";case .medium:return "Medium";case .large:return "Large" } }
+    var scale:CGFloat { switch self { case .small:return 1;case .medium:return 1.15;case .large:return 1.3 } }
+}
+
 /// The app's colour: a few to choose from, kept simple. Blue is the default.
 enum ThemeColour:String,CaseIterable {
     case ocean,violet,pomegranate,amber,forest,graphite
@@ -77,7 +86,7 @@ enum PlayerSettings {
     static let repeatKey="playerRepeat"
     static var repeats:Bool { UserDefaults.standard.bool(forKey:repeatKey) }
     /// Every choice on the Settings pages. Reset removes them, so each one goes back to its default.
-    static let allKeys=[shuffleKey,repeatKey,ThemeColour.key,PanelAppearance.key,SongPalette.key,photoBackgroundKey,photoGlassKey,
+    static let allKeys=[shuffleKey,repeatKey,ThemeColour.key,PanelAppearance.key,PanelSize.key,SongPalette.key,photoBackgroundKey,photoGlassKey,
                         videoBackgroundKey,videoEndKey,songEndKey,songViewKey,songColoursKey]
     static func reset() { allKeys.forEach(UserDefaults.standard.removeObject(forKey:)) }
     static func end(for kind:PlayItem.Kind)->ItemEnd {
@@ -119,6 +128,7 @@ struct SettingsView:View {
     @AppStorage(PlayerSettings.repeatKey) private var repeats=false
     @AppStorage(ThemeColour.key) private var theme=ThemeColour.ocean.rawValue
     @AppStorage(PanelAppearance.key) private var panelAppearance=PanelAppearance.system
+    @AppStorage(PanelSize.key) private var size=PanelSize.medium
     @AppStorage(SongPalette.key) private var songPalette=SongPalette.dawn
     @AppStorage(PlayerSettings.photoBackgroundKey) private var photoBackground=StageBackground.ambient.rawValue
     @AppStorage(PlayerSettings.photoGlassKey) private var photoGlass=false
@@ -131,22 +141,23 @@ struct SettingsView:View {
     /// Whether Finder opens videos, music and photos in Narplayer.
     @State private var defaultFor=[false,false,false]
 
+    private var u:CGFloat { size.scale }
     var body:some View {
         VStack(spacing:0) {
             HStack(spacing:8) {
                 HStack(spacing:0) {
                     ForEach(Page.allCases) { item in
                         Button { page=item } label:{
-                            Text(item.rawValue).font(.system(size:13,weight:page == item ? .semibold:.regular))
+                            Text(item.rawValue).font(.system(size:13*u,weight:page == item ? .semibold:.regular))
                                 .foregroundStyle(.primary.opacity(page == item ? 1:0.6))
-                                .frame(maxWidth:.infinity).frame(height:28)
+                                .frame(maxWidth:.infinity).frame(height:28*u)
                                 .background(page == item ? AnyShapeStyle(.tint.opacity(0.16)):AnyShapeStyle(Color.clear),in:Capsule())
                                 .contentShape(Capsule())
                         }.buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected:[])
                     }
                 }
                 HeaderButton(symbol:"xmark",help:"Close Settings",action:close)
-            }.padding(.leading,8).padding(.trailing,10).padding(.vertical,10)
+            }.padding(.leading,8*u).padding(.trailing,10*u).padding(.vertical,10*u)
             // Only as tall as the page. It scrolls when the window is too low for it.
             ViewThatFits(in:.vertical) {
                 rows
@@ -163,7 +174,7 @@ struct SettingsView:View {
             case .audio:audio
             case .video:video
             }
-        }.padding(.horizontal,16).padding(.bottom,10)
+        }.padding(.horizontal,16*u).padding(.bottom,10*u)
     }
 
     @ViewBuilder private var general:some View {
@@ -174,15 +185,16 @@ struct SettingsView:View {
                 DotChoice(name:choice.name,fill:AnyShapeStyle(Color(nsColor:choice.colour)),on:theme == choice.rawValue) { theme=choice.rawValue }
             }
         }
-        menu("Panels",$panelAppearance,PanelAppearance.allCases.map { ($0,$0.name) })
+        menu("Panel size",$size,PanelSize.allCases.map { ($0,$0.name) })
+        menu("Panel colour",$panelAppearance,PanelAppearance.allCases.map { ($0,$0.name) })
         setting("Default player") {
             Button(defaultFor.allSatisfy { $0 } ? "Change…":"Set…") {
                 DefaultPlayer.ask()
                 Task { try? await Task.sleep(nanoseconds:1_500_000_000);defaultFor=DefaultPlayer.status() }
-            }.controlSize(.small)
+            }.controlSize(size == .small ? .small:.regular)
         }.help(defaultStatus).onAppear { defaultFor=DefaultPlayer.status() }
         setting("All settings") {
-            Button("Reset…") { askReset=true }.controlSize(.small)
+            Button("Reset…") { askReset=true }.controlSize(size == .small ? .small:.regular)
                 .alert("Reset all settings?",isPresented:$askReset) {
                     Button("Reset",role:.destructive) { PlayerSettings.reset() }
                     Button("Cancel",role:.cancel) {}
@@ -218,13 +230,13 @@ struct SettingsView:View {
     /// One setting on one line: its name on the left, its control on the right.
     private func setting<Content:View>(_ title:String,@ViewBuilder content:()->Content)->some View {
         HStack(spacing:4) {
-            Text(title).font(.system(size:13)).lineLimit(1)
+            Text(title).font(.system(size:13*u)).lineLimit(1)
             Spacer(minLength:8)
             content()
-        }.frame(height:34)
+        }.frame(height:34*u)
     }
     private func toggle(_ title:String,_ on:Binding<Bool>)->some View {
-        setting(title) { Toggle(title,isOn:on).toggleStyle(.switch).controlSize(.mini).labelsHidden() }
+        setting(title) { Toggle(title,isOn:on).toggleStyle(.switch).controlSize(size == .small ? .mini:size == .medium ? .small:.regular).labelsHidden() }
     }
     private func menu<Value:Hashable>(_ title:String,_ selection:Binding<Value>,_ options:[(Value,String)])->some View {
         setting(title) {
@@ -233,8 +245,8 @@ struct SettingsView:View {
                     .pickerStyle(.inline).labelsHidden()
             } label:{
                 HStack(spacing:5) {
-                    Text(options.first { $0.0 == selection.wrappedValue }?.1 ?? "").font(.system(size:13))
-                    Image(systemName:"chevron.up.chevron.down").font(.system(size:9,weight:.semibold))
+                    Text(options.first { $0.0 == selection.wrappedValue }?.1 ?? "").font(.system(size:13*u))
+                    Image(systemName:"chevron.up.chevron.down").font(.system(size:9*u,weight:.semibold))
                 }.foregroundStyle(.primary.opacity(0.65)).contentShape(Rectangle())
             }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel(title)
         }
@@ -253,11 +265,13 @@ struct DotChoice:View {
     let fill:AnyShapeStyle
     let on:Bool
     let action:()->Void
+    @AppStorage(PanelSize.key) private var size=PanelSize.medium
+    private var u:CGFloat { size.scale }
     var body:some View {
         Button(action:action) {
-            Circle().fill(fill).frame(width:16,height:16)
+            Circle().fill(fill).frame(width:16*u,height:16*u)
                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.12),lineWidth:0.5))
-                .padding(3)
+                .padding(3*u)
                 .overlay(Circle().strokeBorder(on ? Color.primary.opacity(0.55):Color.clear,lineWidth:1.5))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).help(name).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected:[])

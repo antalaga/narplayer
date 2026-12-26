@@ -842,7 +842,10 @@ struct MediaPlayerView:View {
     @State private var dragSoFar=CGSize.zero
     @State private var hideTask:Task<Void,Never>?
     /// The list is always closed when the player opens. Its width stays as it was left.
-    @State private var listWidth=CGFloat(min(560,max(220,UserDefaults.standard.object(forKey:"playerListWidth") as? Double ?? 300)))
+    /// The list's width as it is on screen. It is saved for the small size, so it grows with the panel size.
+    @State private var listWidth=min(Self.widest,max(Self.narrowest,CGFloat(UserDefaults.standard.object(forKey:"playerListWidth") as? Double ?? 300)*PanelSize.current.scale))
+    @AppStorage(PanelSize.key) private var size=PanelSize.medium
+    private var u:CGFloat { size.scale }
     @State private var widthAtStart:CGFloat=0
     @State private var windowWidth:CGFloat=0
     @State private var resizing=false
@@ -959,14 +962,15 @@ struct MediaPlayerView:View {
                 }
                 if model.settingsShown { settingsPanel.modifier(PanelSurface()).frame(width:Self.settingsWidth).transition(.move(edge:.trailing)) }
             }
-            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+            // No minimum: panels that do not fit must not make the player wider than its window.
+            .frame(minWidth:0,maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
             .padding(.horizontal,Self.panelGap).padding(.top,Self.panelGap).padding(.bottom,Self.panelBottom)
             VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
         }
         .background(GeometryReader { proxy in
             Color.clear
                 .onAppear { windowWidth=proxy.size.width;clampListWidth() }
-                .onChange(of:proxy.size.width) { width in windowWidth=width;clampListWidth() }
+                .onChange(of:proxy.size.width) { width in windowWidth=width;fitPanels() }
         })
         .animation(.easeOut(duration:0.18),value:model.listShown)
         .animation(.easeOut(duration:0.18),value:model.settingsShown)
@@ -997,6 +1001,12 @@ struct MediaPlayerView:View {
             if shown { makeRoom(keepList:true);if !adjustFits { model.adjustShown=false } } else { pointerInList=false;dropTarget=false;searchShown=false;model.stopIndexing() }
         }
         .onChange(of:model.settingsShown) { shown in if shown { makeRoom(keepList:false);if !adjustFits { model.adjustShown=false } } else { pointerInSettings=false } }
+        // A new size is chosen in Settings, so Settings stays open when the others no longer fit.
+        .onChange(of:size) { new in
+            listWidth=CGFloat(UserDefaults.standard.object(forKey:"playerListWidth") as? Double ?? 300)*new.scale
+            makeRoom(keepList:false)
+            if !adjustFits { model.adjustShown=false }
+        }
         // When the panels do not all fit, the one opened last stays.
         .onChange(of:model.adjustShown) { shown in
             guard shown else { pointerInAdjust=false;return }
@@ -1108,8 +1118,8 @@ struct MediaPlayerView:View {
     @ViewBuilder var listHeader:some View {
         if searchShown || !model.search.isEmpty {
             HStack(spacing:6) {
-                Image(systemName:"magnifyingglass").font(.system(size:12)).foregroundStyle(.secondary)
-                TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13)).focused($searchFocused)
+                Image(systemName:"magnifyingglass").font(.system(size:12*u)).foregroundStyle(.secondary)
+                TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13*u)).focused($searchFocused)
                 HeaderButton(symbol:"xmark",help:"Close the search") { model.search="";searchShown=false;NSApp.keyWindow?.makeFirstResponder(nil) }
             }
         } else {
@@ -1123,7 +1133,7 @@ struct MediaPlayerView:View {
                     } label:{
                         HStack(spacing:4) {
                             listTitle(model.filter == .all ? "Playlist":Self.filterTitle(model.filter))
-                            Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
+                            Image(systemName:"chevron.down").font(.system(size:9*u,weight:.semibold)).foregroundStyle(.secondary)
                         }.contentShape(Rectangle())
                     }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Show all, or only one kind")
                 }
@@ -1133,7 +1143,7 @@ struct MediaPlayerView:View {
             }
         }
     }
-    private func listTitle(_ text:String)->some View { Text(verbatim:text).font(.system(size:13,weight:.semibold)) }
+    private func listTitle(_ text:String)->some View { Text(verbatim:text).font(.system(size:13*u,weight:.semibold)) }
     /// The field appears first, then it takes the cursor.
     private func openSearch() {
         searchShown=true
@@ -1142,9 +1152,9 @@ struct MediaPlayerView:View {
     /// The items in the selection, with a filter. A click plays an item.
     var playlist:some View {
         VStack(alignment:.leading,spacing:0) {
-            listHeader.frame(height:28).padding(.leading,14).padding(.trailing,10).padding(.vertical,10)
+            listHeader.frame(height:28*u).padding(.leading,14*u).padding(.trailing,10*u).padding(.vertical,10*u)
             if model.listed.isEmpty {
-                Text("Nothing found").font(.system(size:12)).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.top,6).padding(.bottom,18)
+                Text("Nothing found").font(.system(size:12*u)).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.top,6).padding(.bottom,18)
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -1182,11 +1192,13 @@ struct MediaPlayerView:View {
                     listWidth=min(Self.widest,max(Self.narrowest,widthAtStart+drag.translation.width))
                     clampListWidth()
                 }
-                .onEnded { _ in resizing=false;UserDefaults.standard.set(Double(listWidth),forKey:"playerListWidth") })
+                .onEnded { _ in resizing=false;UserDefaults.standard.set(Double(listWidth/u),forKey:"playerListWidth") })
             .help("Drag to resize the list")
     }
-    static let narrowest:CGFloat=220,widest:CGFloat=560,settingsWidth:CGFloat=300
-    static let adjustWidth:CGFloat=300
+    static var narrowest:CGFloat { 220*PanelSize.current.scale }
+    static var widest:CGFloat { 560*PanelSize.current.scale }
+    static var settingsWidth:CGFloat { 300*PanelSize.current.scale }
+    static var adjustWidth:CGFloat { 300*PanelSize.current.scale }
     private var pointerInPanel:Bool { pointerInList || pointerInSettings || pointerInAdjust }
     /// Adjust sits between the playlist and Settings.
     private var adjustFits:Bool {
@@ -1203,6 +1215,13 @@ struct MediaPlayerView:View {
         let limit=min(Self.widest,max(Self.narrowest,windowWidth-2*Self.panelGap-(model.adjustShown ? Self.adjustWidth+2*Self.panelGap:Self.minimumStageWidth)-(model.settingsShown ? Self.settingsWidth:0)))
         let next=min(limit,max(Self.narrowest,listWidth))
         if next != listWidth { listWidth=next }
+    }
+    /// The window became narrower: Settings closes first, then the list, until the rest fits.
+    func fitPanels() {
+        makeRoom(keepList:true)
+        if !adjustFits { model.settingsShown=false }
+        if !adjustFits { model.listShown=false }
+        clampListWidth()
     }
     /// When the list and Settings do not both fit side by side, the one opened last stays.
     func makeRoom(keepList:Bool) {
@@ -1764,8 +1783,10 @@ struct HeaderButton:View {
     let symbol:String
     let help:String
     let action:()->Void
+    @AppStorage(PanelSize.key) private var size=PanelSize.medium
+    private var u:CGFloat { size.scale }
     var body:some View {
-        Button(action:action) { Image(systemName:symbol).font(.system(size:12,weight:.semibold)).frame(width:28,height:28) }
+        Button(action:action) { Image(systemName:symbol).font(.system(size:12*u,weight:.semibold)).frame(width:28*u,height:28*u) }
             .buttonStyle(PlayerButtonStyle()).help(help).accessibilityLabel(help)
     }
 }
@@ -1776,9 +1797,12 @@ struct PlaylistRow:View {
     @ObservedObject var model:PlayerModel
     let index:Int
     var onAdd:()->Void={}
-    static let height:CGFloat=44,gap:CGFloat=2
+    static let gap:CGFloat=2
+    static var height:CGFloat { 44*PanelSize.current.scale }
     @State private var hovering=false
     @State private var helpText=""
+    @AppStorage(PanelSize.key) private var size=PanelSize.medium
+    private var u:CGFloat { size.scale }
     var body:some View {
         // A removed item can be drawn once more before the list updates.
         if model.navigator.items.indices.contains(index) { row(model.navigator.items[index]) }
@@ -1786,17 +1810,17 @@ struct PlaylistRow:View {
     func row(_ entry:PlayItem)->some View {
         let current=model.navigator.current == index
         return Button { NSApp.keyWindow?.makeFirstResponder(nil);model.jump(to:index) } label:{
-            HStack(spacing:10) {
-                PlaylistThumbnail(url:entry.url,kind:entry.kind,version:model.versions[entry.url] ?? 0).frame(width:44,height:32).clipShape(RoundedRectangle(cornerRadius:7,style:.continuous))
-                Text(verbatim:model.title(index)).font(.system(size:13,weight:current ? .semibold:.regular)).lineLimit(1)
+            HStack(spacing:10*u) {
+                PlaylistThumbnail(url:entry.url,kind:entry.kind,version:model.versions[entry.url] ?? 0).frame(width:44*u,height:32*u).clipShape(RoundedRectangle(cornerRadius:7,style:.continuous))
+                Text(verbatim:model.title(index)).font(.system(size:13*u,weight:current ? .semibold:.regular)).lineLimit(1)
                 Spacer(minLength:0)
                 if hovering {
-                    Button { model.remove([index]) } label:{ Image(systemName:"xmark").font(.system(size:10,weight:.bold)).frame(width:20,height:20).foregroundStyle(.secondary) }
+                    Button { model.remove([index]) } label:{ Image(systemName:"xmark").font(.system(size:10*u,weight:.bold)).frame(width:20*u,height:20*u).foregroundStyle(.secondary) }
                         .buttonStyle(.plain).help("Remove from the list (the file stays)")
                 } else if current,entry.kind != .photo {
-                    Image(systemName:"speaker.wave.2.fill").font(.system(size:10)).foregroundStyle(.tint)
+                    Image(systemName:"speaker.wave.2.fill").font(.system(size:10*u)).foregroundStyle(.tint)
                 }
-            }.padding(.leading,6).padding(.trailing,10).frame(height:Self.height)
+            }.padding(.leading,6*u).padding(.trailing,10*u).frame(height:Self.height)
                 .background(current ? AnyShapeStyle(.tint.opacity(0.16)):hovering ? AnyShapeStyle(Color.primary.opacity(0.05)):AnyShapeStyle(Color.clear),in:RoundedRectangle(cornerRadius:11,style:.continuous))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)

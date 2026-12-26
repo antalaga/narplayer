@@ -175,6 +175,8 @@ extension PlayerModel {
 /// Basic changes to the picture on screen, in a small panel that comes down from the top of the window.
 struct AdjustPanel:View {
     @ObservedObject var model:PlayerModel
+    @AppStorage(PanelSize.key) private var size=PanelSize.medium
+    private var u:CGFloat { size.scale }
     var body:some View {
         HStack(spacing:4) {
             HStack(spacing:4) {
@@ -184,15 +186,15 @@ struct AdjustPanel:View {
                 button("crop",model.cropping ? "Crop now (Return)":"Crop",on:model.cropping || model.look.crop != nil) { model.toggleCrop() }
             }.disabled(!model.canZoom)
             Button { if model.saving == nil { model.save() } else { model.stopSaving() } } label:{
-                Text(verbatim:model.saving.map { "\(Int($0*100)) %" } ?? "Save").font(.system(size:12,weight:.medium).monospacedDigit()).frame(width:42)
+                Text(verbatim:model.saving.map { "\(Int($0*100)) %" } ?? "Save").font(.system(size:12*u,weight:.medium).monospacedDigit()).frame(width:42*u)
             }
-                .controlSize(.regular).padding(.horizontal,6)
+                .controlSize(size == .large ? .large:.regular).padding(.horizontal,6)
                 .disabled(model.saving == nil && !model.canSave).help(model.saving == nil ? "Save (⌘S)":"Click to stop saving")
             HeaderButton(symbol:"xmark",help:"Close Adjust") { model.adjustShown=false }
-        }.padding(.horizontal,10).padding(.vertical,7).foregroundStyle(.primary)
+        }.padding(.horizontal,10*u).padding(.vertical,7*u).foregroundStyle(.primary)
     }
     private func button(_ symbol:String,_ help:String,on:Bool=false,action:@escaping ()->Void)->some View {
-        Button(action:action) { Image(systemName:symbol).font(.system(size:15,weight:.semibold)).frame(width:36,height:32) }
+        Button(action:action) { Image(systemName:symbol).font(.system(size:15*u,weight:.semibold)).frame(width:36*u,height:32*u) }
             .buttonStyle(PlayerButtonStyle(on:on)).help(help).accessibilityLabel(help).accessibilityAddTraits(on ? .isSelected:[])
     }
 }
