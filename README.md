@@ -71,7 +71,7 @@ There is no network code, no account and no analytics. It cannot send anything.
 | ⌥⌘↓ | Mute |
 | ⌘⌫ | Move the file to the Trash (⌘Z puts it back) |
 | ⌘S | Save the changed picture (⌘Z brings the original back) |
-| ⌘C | Copy the file |
+| ⌘C | Copy the file, or the text selected in a photo |
 | ⌘I | Details of the file |
 | ⇧⌘R | Show the file in Finder |
 | ⌘F | Search the list |
@@ -83,6 +83,8 @@ There is no network code, no account and no analytics. It cannot send anything.
 Press **A** to open Adjust. **Straighten** makes a leaning photo stand level, judged by its lines and its people. **Auto** corrects light, contrast and colour, for photos and videos. You can also rotate and crop.
 
 **Save** keeps the same file and the same name. The original goes to the Trash, and **⌘Z** brings it back.
+
+**Text in a photo** can be copied. A small symbol shows in the corner when there is some: click it, then select the text. macOS reads it on your Mac.
 
 ## Bigger than the screen
 

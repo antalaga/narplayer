@@ -51,6 +51,8 @@ private final class CachedPicture {
     /// Turned, cropped or corrected, as chosen in Adjust. Each file keeps its look while the window is open.
     @Published var look=Look() { didSet { if look != oldValue { if let url=item?.url { looks[url]=look == Look() ? nil:look };colouring.show(look,on:player) } } }
     private let colouring=VideoColouring()
+    /// The text in the photo on screen.
+    let photoText=PhotoText()
     private var looks:[URL:Look]=[:]
     func look(for url:URL)->Look { looks[url] ?? Look() }
     func rotate(clockwise:Bool) { guard canZoom else { return };look.rotate(clockwise:clockwise) }
@@ -901,6 +903,11 @@ struct MediaPlayerView:View {
                     Color.clear.contentShape(Rectangle()).onTapGesture(count:2) { model.endCrop() }
                     CropEditor(model:model).padding(CropEditor.room)
                 }
+                if model.item?.kind == .photo {
+                    PhotoTextLayer(model:model,text:model.photoText,slide:model.slide,pointerActive:arrowsShown) { inside in overArrow=inside;if !inside { showArrows() } }
+                        // New text shows its symbol for a moment, so people know about it.
+                        .onReceive(model.photoText.$found) { found in if found != nil { DispatchQueue.main.async { showArrows() } } }
+                }
                 if model.preparing { DelayedSpinner() }
                 if let failure=model.failure {
                     VStack(spacing:8) { Image(systemName:"exclamationmark.triangle").font(.system(size:30));Text(verbatim:failure).font(.system(size:13)) }
@@ -1098,6 +1105,7 @@ struct MediaPlayerView:View {
         if model.item != nil {
             let window=window
             Button("Copy") { window?.copy(nil) }
+            if let text=model.photoText.text(for:model.item?.url) { Button("Copy Text") { PhotoText.copy(text);model.showNote("Text copied") } }
             Button("Show in Finder") { window?.showInFinder(nil) }
             Button("Metadata") { window?.showInfo(nil) }
             Divider()
@@ -1308,9 +1316,9 @@ struct MediaPlayerView:View {
         }.buttonStyle(.plain).help(help).accessibilityLabel(help)
             .onHover { inside in overArrow=inside;if !inside { showArrows() } }
     }
-    /// Shows the arrows (only for a song) and hides them again 2.5 seconds after the mouse stops.
+    /// Shows the arrows of a song, or the text symbol of a photo, and hides them again 2.5 seconds after the mouse stops.
     func showArrows() {
-        guard model.item?.kind == .audio else { return }
+        guard model.item?.kind == .audio || model.item?.kind == .photo && model.photoText.found != nil else { return }
         if !arrowsShown { withAnimation(.easeOut(duration:0.3)) { arrowsShown=true } }
         arrowTask?.cancel()
         arrowTask=Task {
@@ -1397,6 +1405,7 @@ struct MediaPlayerView:View {
         case .close:
             // Esc steps back one level and never closes the player: the crop, full screen, then the volume, Adjust, Settings, then the list.
             if model.cropping { model.endCrop(keep:false) }
+            else if model.photoText.selecting { model.photoText.selecting=false }
             else if let window=NSApp.keyWindow,window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
             else if volumeShown { volumeShown=false }
             else if model.adjustShown { model.adjustShown=false }

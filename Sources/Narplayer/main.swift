@@ -130,9 +130,15 @@ final class PlayerWindow:NSWindow {
             alert.beginSheetModal(for:self) { _ in }
         }
     }
-    /// ⌘C copies the file, to paste in Finder, Mail or Messages.
+    /// ⌘C comes here first: with the cursor in a photo's text, the menu would find nothing to copy when no text is selected.
+    override func performKeyEquivalent(with event:NSEvent)->Bool {
+        if !typing,model.photoText.selecting,event.modifierFlags.intersection([.command,.shift,.option,.control]) == .command,event.charactersIgnoringModifiers == "c" { copy(nil);return true }
+        return super.performKeyEquivalent(with:event)
+    }
+    /// ⌘C copies the text selected in a photo, or else the file, to paste in Finder, Mail or Messages.
     @objc func copy(_ sender:Any?) {
         guard let current else { return }
+        if model.photoText.copySelection() { model.showNote("Text copied");return }
         let pasteboard=NSPasteboard.general;pasteboard.clearContents();pasteboard.writeObjects([model.navigator.items[current].url as NSURL])
         model.showNote("Copied")
     }
