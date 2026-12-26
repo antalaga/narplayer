@@ -16,5 +16,6 @@ Narplayer is a native macOS media player (photos, videos, music). Work on branch
 - Unit tests for one feature: `swift test --filter NAME`. The full self-test (`build/Narplayer.app/Contents/MacOS/Narplayer --player-smoke OUT FILE...`) walks through every feature: run it only when a change touches most of the player, or before a release.
 - Build: `scripts/build-app.sh release` (universal). `NARPLAYER_ARCHS=arm64` makes a faster build for this Mac.
 - Release: `scripts/publish-release.sh [--dry-run]`. It needs the version raised and pushed, and notes in `build/release-notes-<version>.md`. Do not upload release files by hand: ozdel.eu/narplayer links to `releases/latest/download/Narplayer.dmg`, and the script makes sure each release has it.
+- Logo (owner, 2026-12-26): the open pomegranate with uneven seeds, an open crown and a cream play sign. Sources: `Resources/NarplayerIcon.svg`, `NarplayerIconSmall.svg` (32 pixels and less) and `NarplayerMark.svg` (no tile). Run `swift scripts/make-icon.swift` after a change.
 - Use short, simple sentences (Simplified Technical English).
 - Ask before installing anything, deleting files, or pushing to GitHub. Ask before each commit unless told to commit and push.
