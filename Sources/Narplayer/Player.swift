@@ -892,41 +892,33 @@ struct MediaPlayerView:View {
         }
     }
     var controls:some View {
-        // The bar shows only what the item can use: a photo has no time row, play button or volume. The bar
-        // sits on the bottom edge and the arrows keep the same distance, so the buttons never move from
-        // under the pointer when a photo follows a video.
+        // The main row is the same for every file, so each button is always in one place: the list, the arrows
+        // with the counter, full screen and Settings. Playing has its own row above it, only for videos and
+        // songs: play, the time and the volume. The bar sits on the bottom edge, so the main row never moves.
         let isPhoto=model.item?.kind == .photo
-        let timed = !isPhoto && model.item != nil && model.duration>0
         let isAudio=model.item?.kind == .audio
         let labelColor:Color=isAudio ? .white:.primary
-        // One item has no previous or next, so the arrows and the counter are not there. At the end of a list
-        // that does not repeat, an arrow is greyed out. Shuffle is in Settings › General.
-        let place=model.navigator.place,canStep=place.count>1
-        // Room for the play button, or for the longest counter of this list.
+        let place=model.navigator.place
+        // Room for the longest counter of this list, so the arrows stay still while stepping.
         let middle=max(56,CGFloat(String(place.count).count*2)*9+20)
-        let counter=Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(labelColor.opacity(0.85))
-            .lineLimit(1).accessibilityLabel("\(place.index) of \(place.count)")
-        return VStack(spacing:4) {
-            if timed {
-                PlaybackTimeRow(clock:model.clock,duration:model.duration,labelColor:labelColor,seek:{ model.seek($0) })
-            } else if !isPhoto {
-                Color.clear.frame(height:22)
+        return VStack(spacing:2) {
+            if model.item != nil,!isPhoto {
+                HStack(spacing:4) {
+                    PlayPauseButton(clock:model.clock,enabled:model.player != nil) { model.togglePlay() }
+                    PlaybackTimeRow(clock:model.clock,duration:model.duration,labelColor:labelColor,seek:{ model.seek($0) }).disabled(model.duration <= 0)
+                    volumeControl
+                }.buttonStyle(PlayerButtonStyle())
             }
             HStack(spacing:0) {
-                HStack(spacing:6) {
-                    toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
-                    if canStep,!isPhoto { counter.padding(.leading,4) }
-                }.frame(maxWidth:.infinity,alignment:.leading)
+                toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
+                    .frame(maxWidth:.infinity,alignment:.leading)
                 HStack(spacing:10) {
-                    if canStep { stepButton(forward:false,photo:isPhoto) }
-                    Group {
-                        if !isPhoto { PlayPauseButton(clock:model.clock,enabled:model.item != nil) { model.togglePlay() } }
-                        else if canStep { counter }
-                    }.frame(width:middle,height:38)
-                    if canStep { stepButton(forward:true,photo:isPhoto) }
+                    stepButton(forward:false)
+                    Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(labelColor.opacity(0.85))
+                        .lineLimit(1).frame(width:middle).accessibilityLabel("\(place.index) of \(place.count)")
+                    stepButton(forward:true)
                 }
                 HStack(spacing:6) {
-                    if !isPhoto { volumeControl }
                     toggle("arrow.up.left.and.arrow.down.right",on:false,help:"Full screen (F or double-click)") { NSApp.keyWindow?.toggleFullScreen(nil) }
                     toggle("gearshape",on:model.settingsShown,help:"Settings (⌘,)") { model.settingsShown.toggle() }
                 }.frame(maxWidth:.infinity,alignment:.trailing)
@@ -939,11 +931,10 @@ struct MediaPlayerView:View {
         .padding(.horizontal,20).padding(.bottom,18)
         .environment(\.colorScheme,isAudio ? .dark:colorScheme)
     }
-    /// Previous or next. Photos turn like pages (‹ ›); videos and songs use the usual skip signs (|◀ ▶|).
-    func stepButton(forward:Bool,photo:Bool)->some View {
-        let symbol=photo ? (forward ? "chevron.right":"chevron.left"):(forward ? "forward.end.fill":"backward.end.fill")
-        return Button { if forward { model.next() } else { model.previous() } } label:{
-            Image(systemName:symbol).font(.system(size:photo ? 19:17,weight:.semibold)).frame(width:42,height:38)
+    /// Previous or next: the same page arrows for every file. Greyed out when there is nowhere to go.
+    func stepButton(forward:Bool)->some View {
+        Button { if forward { model.next() } else { model.previous() } } label:{
+            Image(systemName:forward ? "chevron.right":"chevron.left").font(.system(size:18,weight:.semibold)).frame(width:42,height:34)
         }
             .help(forward ? "Next (→ or swipe left)":"Previous (← or swipe right)").accessibilityLabel(forward ? "Next":"Previous")
             .disabled(forward ? !model.navigator.hasNext:!model.navigator.hasPrevious)
@@ -1082,7 +1073,7 @@ struct MediaPlayerView:View {
     /// One speaker button. A click opens a small slider above it. Photos have no sound, so it is not there.
     var volumeControl:some View {
         Button { volumeShown.toggle() } label:{
-            Image(systemName:speakerSymbol).font(.system(size:16,weight:.semibold)).frame(width:36,height:32)
+            Image(systemName:speakerSymbol).font(.system(size:15,weight:.semibold)).frame(width:36,height:28)
         }.help("Volume").accessibilityLabel("Volume")
             .popover(isPresented:$volumeShown,arrowEdge:.top) {
                 VStack(spacing:10) {
@@ -1235,7 +1226,7 @@ struct PlayPauseButton:View {
     let action:()->Void
     var body:some View {
         Button(action:action) {
-            Image(systemName:clock.playing ? "pause.fill":"play.fill").font(.system(size:24)).frame(width:48,height:38)
+            Image(systemName:clock.playing ? "pause.fill":"play.fill").font(.system(size:18)).frame(width:36,height:28)
         }.help("Play or pause (Space)").disabled(!enabled)
     }
 }
