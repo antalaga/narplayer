@@ -109,12 +109,12 @@ struct SettingsView:View {
     enum Page:String,CaseIterable,Identifiable {
         case general="General",photo="Photo",audio="Audio",video="Video"
         var id:String { rawValue }
-        var symbol:String { switch self { case .general:return "gearshape";case .photo:return "photo";case .audio:return "music.note";case .video:return "film" } }
     }
     /// The page shown last opens again.
     static let pageKey="settingsPage"
     @State private var page:Page
-    init(page:Page?=nil) { _page=State(initialValue:page ?? Page(rawValue:UserDefaults.standard.string(forKey:Self.pageKey) ?? "") ?? .general) }
+    private let close:()->Void
+    init(page:Page?=nil,close:@escaping ()->Void={}) { self.close=close;_page=State(initialValue:page ?? Page(rawValue:UserDefaults.standard.string(forKey:Self.pageKey) ?? "") ?? .general) }
     @AppStorage(PlayerSettings.shuffleKey) private var shuffle=false
     @AppStorage(PlayerSettings.repeatKey) private var repeats=false
     @AppStorage(ThemeColour.key) private var theme=ThemeColour.ocean.rawValue
@@ -133,72 +133,61 @@ struct SettingsView:View {
 
     var body:some View {
         VStack(spacing:0) {
-            tabs
-            ScrollView {
-                VStack(alignment:.leading,spacing:20) {
-                    switch page {
-                    case .general:general
-                    case .photo:photo
-                    case .audio:audio
-                    case .video:video
+            HStack(spacing:8) {
+                HStack(spacing:0) {
+                    ForEach(Page.allCases) { item in
+                        Button { page=item } label:{
+                            Text(item.rawValue).font(.system(size:13,weight:page == item ? .semibold:.regular))
+                                .foregroundStyle(.primary.opacity(page == item ? 1:0.6))
+                                .frame(maxWidth:.infinity).frame(height:28)
+                                .background(page == item ? AnyShapeStyle(.tint.opacity(0.16)):AnyShapeStyle(Color.clear),in:Capsule())
+                                .contentShape(Capsule())
+                        }.buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected:[])
                     }
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16).padding(.top,6).padding(.bottom,20)
+                }
+                HeaderButton(symbol:"xmark",help:"Close Settings",action:close)
+            }.padding(.leading,8).padding(.trailing,10).padding(.vertical,10)
+            // Only as tall as the page. It scrolls when the window is too low for it.
+            ViewThatFits(in:.vertical) {
+                rows
+                ScrollView { rows }
             }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+        }
         .onChange(of:page) { new in UserDefaults.standard.set(new.rawValue,forKey:Self.pageKey) }
     }
-    /// The page buttons: a symbol over its name, side by side.
-    private var tabs:some View {
-        HStack(spacing:2) {
-            ForEach(Page.allCases) { item in
-                Button { page=item } label:{
-                    VStack(spacing:4) {
-                        Image(systemName:item.symbol).font(.system(size:15,weight:.light))
-                        Text(item.rawValue).font(.system(size:11,weight:page == item ? .medium:.regular))
-                    }
-                    .frame(maxWidth:.infinity).padding(.vertical,7)
-                    .background(page == item ? AnyShapeStyle(.tint.opacity(0.10)):AnyShapeStyle(Color.clear),in:RoundedRectangle(cornerRadius:10,style:.continuous))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(page == item ? AnyShapeStyle(.tint):AnyShapeStyle(Color.secondary))
-                .accessibilityAddTraits(page == item ? .isSelected:[])
+    private var rows:some View {
+        VStack(spacing:0) {
+            switch page {
+            case .general:general
+            case .photo:photo
+            case .audio:audio
+            case .video:video
             }
-        }.padding(.horizontal,14).padding(.top,12).padding(.bottom,10)
+        }.padding(.horizontal,16).padding(.bottom,10)
     }
 
-    private var general:some View {
-        VStack(alignment:.leading,spacing:16) {
-            section("Playing") {
-                setting("Shuffle") { Choices(options:[(false,"Off"),(true,"On")],selection:$shuffle) }
-                setting("At the end of the list") { Choices(options:[(false,"Stop"),(true,"Start again")],selection:$repeats) }
+    @ViewBuilder private var general:some View {
+        toggle("Shuffle",$shuffle)
+        toggle("Repeat the list",$repeats)
+        setting("App colour") {
+            ForEach(ThemeColour.allCases,id:\.rawValue) { choice in
+                DotChoice(name:choice.name,fill:AnyShapeStyle(Color(nsColor:choice.colour)),on:theme == choice.rawValue) { theme=choice.rawValue }
             }
-            section("Appearance") {
-                setting("App colour") {
-                    HStack(alignment:.top,spacing:0) {
-                        ForEach(ThemeColour.allCases,id:\.rawValue) { choice in
-                            DotChoice(name:choice.name,fill:AnyShapeStyle(Color(nsColor:choice.colour)),on:theme == choice.rawValue) { theme=choice.rawValue }
-                        }
-                    }
-                }
-                setting("Panels") {
-                    Choices(options:PanelAppearance.allCases.map { ($0,$0.name) },selection:$panelAppearance,perRow:3)
-                }
-            }
-            section("Default player") {
-                setting(defaultStatus) {
-                    Button(defaultFor.allSatisfy { $0 } ? "Change…":"Make Narplayer the Default…") {
-                        DefaultPlayer.ask()
-                        Task { try? await Task.sleep(nanoseconds:1_500_000_000);defaultFor=DefaultPlayer.status() }
-                    }.buttonStyle(ActionButtonStyle())
-                }
-            }
-            Button("Reset All Settings…") { askReset=true }
-                .buttonStyle(ActionButtonStyle(quiet:true))
-                .frame(maxWidth:.infinity,alignment:.center).padding(.top,4)
+        }
+        menu("Panels",$panelAppearance,PanelAppearance.allCases.map { ($0,$0.name) })
+        setting("Default player") {
+            Button(defaultFor.allSatisfy { $0 } ? "Change…":"Set…") {
+                DefaultPlayer.ask()
+                Task { try? await Task.sleep(nanoseconds:1_500_000_000);defaultFor=DefaultPlayer.status() }
+            }.controlSize(.small)
+        }.help(defaultStatus).onAppear { defaultFor=DefaultPlayer.status() }
+        setting("All settings") {
+            Button("Reset…") { askReset=true }.controlSize(.small)
                 .alert("Reset all settings?",isPresented:$askReset) {
                     Button("Reset",role:.destructive) { PlayerSettings.reset() }
                     Button("Cancel",role:.cancel) {}
                 } message:{ Text("Every choice in Settings goes back to how it was when Narplayer was new.") }
-        }.onAppear { defaultFor=DefaultPlayer.status() }
+        }
     }
     /// Which kinds of file Finder opens in Narplayer, in a few words.
     private var defaultStatus:String {
@@ -207,68 +196,47 @@ struct SettingsView:View {
         if names.count == 3 { return "Finder opens videos, music and photos in Narplayer." }
         return "Finder opens \(names.joined(separator:" and ").lowercased()) in Narplayer."
     }
-    private var photo:some View {
-        section("Full screen") {
-            setting("Background") { Choices(options:StageBackground.allCases.map { ($0.rawValue,$0.name) },selection:$photoBackground) }
-            setting("Glass") { Choices(options:[(false,"Off"),(true,"On")],selection:$photoGlass) }
-        }
+    @ViewBuilder private var photo:some View {
+        menu("Full-screen background",$photoBackground,StageBackground.allCases.map { ($0.rawValue,$0.name) })
+        toggle("Full-screen glass",$photoGlass)
     }
-    private var video:some View {
-        VStack(alignment:.leading,spacing:16) {
-            section("Full screen") {
-                setting("Background") { Choices(options:StageBackground.allCases.map { ($0.rawValue,$0.name) },selection:$videoBackground) }
-            }
-            section("Playing") {
-                setting("When a video ends") { Choices(options:ItemEnd.allCases.map { ($0.rawValue,$0.name) },selection:$videoEnd) }
-            }
-        }
+    @ViewBuilder private var video:some View {
+        menu("Full-screen background",$videoBackground,StageBackground.allCases.map { ($0.rawValue,$0.name) })
+        menu("When a video ends",$videoEnd,ItemEnd.allCases.map { ($0.rawValue,$0.name) })
     }
-    private var audio:some View {
-        VStack(alignment:.leading,spacing:16) {
-            section("Song view") {
-                Picker(selection: Binding(
-                    get: { SongScene(rawValue: songView) ?? .defaultScene },
-                    set: { songView = $0.rawValue }
-                )) {
-                    ForEach(SongScene.allCases, id: \.self) { scene in
-                        Text(scene.name).tag(scene)
-                    }
-                } label: {
-                    Text("Visualization").font(.system(size: 12)).foregroundStyle(.primary.opacity(0.8))
-                }
-                .pickerStyle(.menu)
-                setting("Mood") { Choices(options:SongColours.allCases.map { ($0.rawValue,$0.name) },selection:$songColours) }
-                setting("Colour") {
-                    HStack(alignment: .top, spacing: 0) {
-                        ForEach(SongPalette.allCases, id: \.rawValue) { family in
-                            DotChoice(name: family.name, fill: paletteFill(family), on: songPalette == family) {
-                                songPalette = family
-                            }
-                        }
-                    }
-                }
-            }
-            section("Playing") {
-                setting("When a song ends") { Choices(options:ItemEnd.allCases.map { ($0.rawValue,$0.name) },selection:$songEnd) }
+    @ViewBuilder private var audio:some View {
+        menu("View",Binding(get:{ SongScene(rawValue:songView) ?? .defaultScene },set:{ songView=$0.rawValue }),SongScene.allCases.map { ($0,$0.name) })
+        menu("Mood",$songColours,SongColours.allCases.map { ($0.rawValue,$0.name) })
+        setting("Colour") {
+            ForEach(SongPalette.allCases,id:\.rawValue) { family in
+                DotChoice(name:family.name,fill:paletteFill(family),on:songPalette == family) { songPalette=family }
             }
         }
+        menu("When a song ends",$songEnd,ItemEnd.allCases.map { ($0.rawValue,$0.name) })
     }
 
-    /// A group of settings on a card, with a small title over it.
-    private func section<Content:View>(_ title:String,@ViewBuilder content:()->Content)->some View {
-        VStack(alignment:.leading,spacing:7) {
-            Text(title.uppercased()).font(.system(size:10,weight:.medium)).kerning(0.6).foregroundStyle(.tertiary).padding(.leading,4)
-            VStack(alignment:.leading,spacing:16) { content() }
-                .padding(14).frame(maxWidth:.infinity,alignment:.leading)
-                .background(Color.primary.opacity(0.03),in:RoundedRectangle(cornerRadius:12,style:.continuous))
-                .overlay(RoundedRectangle(cornerRadius:12,style:.continuous).strokeBorder(Color.primary.opacity(0.05),lineWidth:0.5))
-        }
-    }
-    /// One setting: its name, and its choices under it.
+    /// One setting on one line: its name on the left, its control on the right.
     private func setting<Content:View>(_ title:String,@ViewBuilder content:()->Content)->some View {
-        VStack(alignment:.leading,spacing:8) {
-            Text(title).font(.system(size:12)).foregroundStyle(.primary.opacity(0.8)).fixedSize(horizontal:false,vertical:true)
+        HStack(spacing:4) {
+            Text(title).font(.system(size:13)).lineLimit(1)
+            Spacer(minLength:8)
             content()
+        }.frame(height:34)
+    }
+    private func toggle(_ title:String,_ on:Binding<Bool>)->some View {
+        setting(title) { Toggle(title,isOn:on).toggleStyle(.switch).controlSize(.mini).labelsHidden() }
+    }
+    private func menu<Value:Hashable>(_ title:String,_ selection:Binding<Value>,_ options:[(Value,String)])->some View {
+        setting(title) {
+            Menu {
+                Picker(title,selection:selection) { ForEach(options.indices,id:\.self) { Text(options[$0].1).tag(options[$0].0) } }
+                    .pickerStyle(.inline).labelsHidden()
+            } label:{
+                HStack(spacing:5) {
+                    Text(options.first { $0.0 == selection.wrappedValue }?.1 ?? "").font(.system(size:13))
+                    Image(systemName:"chevron.up.chevron.down").font(.system(size:9,weight:.semibold))
+                }.foregroundStyle(.primary.opacity(0.65)).contentShape(Rectangle())
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel(title)
         }
     }
     private func paletteFill(_ family: SongPalette) -> AnyShapeStyle {
@@ -279,41 +247,7 @@ struct SettingsView:View {
     }
 }
 
-/// The one choice control in Settings: every option in sight on a track, the chosen one filled with the app colour.
-/// Many options wrap into rows of `perRow`.
-struct Choices<Value:Hashable>:View {
-    let options:[(Value,String)]
-    @Binding var selection:Value
-    var perRow=4
-    var body:some View {
-        let rows=stride(from:0,to:options.count,by:perRow).map { Array(options[$0..<min($0+perRow,options.count)]) }
-        let columns=min(perRow,options.count)
-        VStack(spacing:3) {
-            ForEach(rows.indices,id:\.self) { r in
-                HStack(spacing:3) {
-                    ForEach(rows[r].indices,id:\.self) { i in pill(rows[r][i]) }
-                    // A short last row keeps the same pill width as the rows above it.
-                    ForEach(0..<(columns-rows[r].count),id:\.self) { _ in Color.clear.frame(maxWidth:.infinity,maxHeight:1) }
-                }
-            }
-        }
-        .padding(2)
-        .background(Color.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:9,style:.continuous))
-    }
-    private func pill(_ option:(Value,String))->some View {
-        let on=option.0 == selection
-        return Button { selection=option.0 } label:{
-            Text(option.1).font(.system(size:12,weight:on ? .medium:.regular)).lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(on ? AnyShapeStyle(.tint):AnyShapeStyle(Color.secondary))
-                .frame(maxWidth:.infinity).padding(.vertical,6)
-                .background(on ? AnyShapeStyle(.tint.opacity(0.14)):AnyShapeStyle(Color.clear),in:RoundedRectangle(cornerRadius:7,style:.continuous))
-                .animation(.easeOut(duration:0.15),value:on)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(option.1).accessibilityAddTraits(on ? .isSelected:[])
-    }
-}
-
-/// A colour to choose: a dot with its name under it, ringed with the app colour when it is the chosen one.
+/// A colour to choose: a dot, ringed when it is the chosen one. Its name shows when the pointer rests on it.
 struct DotChoice:View {
     let name:String
     let fill:AnyShapeStyle
@@ -321,27 +255,12 @@ struct DotChoice:View {
     let action:()->Void
     var body:some View {
         Button(action:action) {
-            VStack(spacing:4) {
-                Circle().fill(fill).frame(width:22,height:22)
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.12),lineWidth:0.5))
-                    .padding(3)
-                    .overlay(Circle().strokeBorder(on ? AnyShapeStyle(.tint):AnyShapeStyle(Color.clear),lineWidth:1.5))
-                Text(name).font(.system(size:10,weight:on ? .medium:.regular)).foregroundStyle(on ? AnyShapeStyle(.tint):AnyShapeStyle(Color.secondary))
-            }.frame(maxWidth:.infinity).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected:[])
-    }
-}
-
-/// A button that does something (not a choice): the app colour on a light wash of it. Quiet is grey.
-struct ActionButtonStyle:ButtonStyle {
-    var quiet=false
-    func makeBody(configuration:Configuration)->some View {
-        configuration.label.font(.system(size:12,weight:.medium))
-            .foregroundStyle(quiet ? AnyShapeStyle(Color.secondary):AnyShapeStyle(.tint))
-            .padding(.horizontal,12).padding(.vertical,6)
-            .background(quiet ? AnyShapeStyle(Color.primary.opacity(0.04)):AnyShapeStyle(.tint.opacity(0.10)),in:RoundedRectangle(cornerRadius:8,style:.continuous))
-            .opacity(configuration.isPressed ? 0.6:1)
-            .contentShape(Rectangle())
+            Circle().fill(fill).frame(width:16,height:16)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12),lineWidth:0.5))
+                .padding(3)
+                .overlay(Circle().strokeBorder(on ? Color.primary.opacity(0.55):Color.clear,lineWidth:1.5))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(name).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected:[])
     }
 }
 

@@ -859,6 +859,7 @@ struct MediaPlayerView:View {
     @State private var pointerInSettings=false
     @State private var pointerInAdjust=false
     @FocusState private var searchFocused:Bool
+    @State private var searchShown=false
     var body:some View {
         ZStack {
             ZStack {
@@ -993,7 +994,7 @@ struct MediaPlayerView:View {
         .onChange(of:model.item?.kind) { kind in if kind == .photo { volumeShown=false } }
         // A closed list must not leave the pointer marked inside it, or swipes and the scroll wheel stop working.
         .onChange(of:model.listShown) { shown in
-            if shown { makeRoom(keepList:true);if !adjustFits { model.adjustShown=false } } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
+            if shown { makeRoom(keepList:true);if !adjustFits { model.adjustShown=false } } else { pointerInList=false;dropTarget=false;searchShown=false;model.stopIndexing() }
         }
         .onChange(of:model.settingsShown) { shown in if shown { makeRoom(keepList:false);if !adjustFits { model.adjustShown=false } } else { pointerInSettings=false } }
         // When the panels do not all fit, the one opened last stays.
@@ -1005,6 +1006,7 @@ struct MediaPlayerView:View {
         // ⌘F: the list opens first, then the search field takes the cursor.
         .onChange(of:model.searchRequest) { _ in
             model.listShown=true
+            searchShown=true
             DispatchQueue.main.asyncAfter(deadline:.now()+0.25) { searchFocused=true }
         }
     }
@@ -1096,50 +1098,65 @@ struct MediaPlayerView:View {
             Button("Move to Trash") { window?.moveToTrash(nil) }
         }
     }
-    /// Settings, on the right side: the same pages as the playlist's look, closed with × or Esc.
+    /// Settings, on the right side, closed with × or Esc.
     var settingsPanel:some View {
-        VStack(spacing:0) {
-            Text("Settings").font(.system(size:13,weight:.semibold)).frame(maxWidth:.infinity,alignment:.leading)
-                .modifier(TrailingButton(symbol:"xmark",help:"Close Settings") { model.settingsShown=false })
-                .padding(12)
-            Divider()
-            SettingsView()
-        }
+        SettingsView(close:{ model.settingsShown=false })
         .foregroundStyle(.primary)
         .onHover { pointerInSettings=$0 }
+    }
+    /// One line over the list: what it shows, the search and ×. The search takes the line while it is in use.
+    @ViewBuilder var listHeader:some View {
+        if searchShown || !model.search.isEmpty {
+            HStack(spacing:6) {
+                Image(systemName:"magnifyingglass").font(.system(size:12)).foregroundStyle(.secondary)
+                TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13)).focused($searchFocused)
+                HeaderButton(symbol:"xmark",help:"Close the search") { model.search="";searchShown=false;NSApp.keyWindow?.makeFirstResponder(nil) }
+            }
+        } else {
+            HStack(spacing:2) {
+                // Only the kinds that are in the selection; nothing to choose when there is one kind.
+                if model.navigator.filters.isEmpty { listTitle("Playlist") } else {
+                    Menu {
+                        Picker("Show",selection:Binding(get:{ model.filter },set:{ model.filter=$0 })) {
+                            ForEach(model.navigator.filters,id:\.self) { filter in Text(verbatim:Self.filterTitle(filter)).tag(filter) }
+                        }.pickerStyle(.inline).labelsHidden()
+                    } label:{
+                        HStack(spacing:4) {
+                            listTitle(model.filter == .all ? "Playlist":Self.filterTitle(model.filter))
+                            Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Show all, or only one kind")
+                }
+                Spacer(minLength:4)
+                HeaderButton(symbol:"magnifyingglass",help:"Search (⌘F)") { openSearch() }
+                HeaderButton(symbol:"xmark",help:"Close the list") { model.listShown=false }
+            }
+        }
+    }
+    private func listTitle(_ text:String)->some View { Text(verbatim:text).font(.system(size:13,weight:.semibold)) }
+    /// The field appears first, then it takes the cursor.
+    private func openSearch() {
+        searchShown=true
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.05) { searchFocused=true }
     }
     /// The items in the selection, with a filter. A click plays an item.
     var playlist:some View {
         VStack(alignment:.leading,spacing:0) {
-            VStack(spacing:10) {
-                HStack(spacing:6) {
-                    Image(systemName:"magnifyingglass").font(.system(size:12)).foregroundStyle(.secondary)
-                    TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13)).focused($searchFocused)
-                    if !model.search.isEmpty {
-                        Button { model.search="" } label:{ Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain).help("Clear the search")
-                    }
-                }.padding(.horizontal,10).padding(.vertical,7).background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8,style:.continuous))
-                    .frame(maxWidth:.infinity)
-                    .modifier(TrailingButton(symbol:"xmark",help:"Close the list") { model.listShown=false })
-                // Only the kinds that are in the selection; nothing to choose when there is one kind.
-                if !model.navigator.filters.isEmpty {
-                    Picker("Show",selection:Binding(get:{ model.filter },set:{ model.filter=$0 })) {
-                        ForEach(model.navigator.filters,id:\.self) { filter in Text(verbatim:Self.filterTitle(filter)).tag(filter) }
-                    }.pickerStyle(.segmented).labelsHidden()
-                }
-            }.padding(12)
-            Divider()
+            listHeader.frame(height:28).padding(.leading,14).padding(.trailing,10).padding(.vertical,10)
             if model.listed.isEmpty {
-                Text("Nothing found").font(.system(size:12)).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.top,24)
+                Text("Nothing found").font(.system(size:12)).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.top,6).padding(.bottom,18)
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment:.leading,spacing:2) {
+                    LazyVStack(alignment:.leading,spacing:PlaylistRow.gap) {
                         ForEach(model.listed,id:\.self) { index in
                             PlaylistRow(model:model,index:index,onAdd:{ chooseFiles() }).id(index)
                         }
-                    }.padding(8)
-                }.contextMenu { Button("Add Files…") { chooseFiles() } }
+                    }.padding(.horizontal,8).padding(.bottom,8)
+                }
+                // As tall as its files, up to nine and a half: the half row shows that there are more.
+                .frame(maxHeight:min(9.5,CGFloat(model.listed.count))*(PlaylistRow.height+PlaylistRow.gap)+8)
+                .contextMenu { Button("Add Files…") { chooseFiles() } }
                 .onAppear { if let current=model.navigator.current { proxy.scrollTo(current,anchor:.center) } }
                     .onChange(of:model.navigator.current) { current in if let current { withAnimation { proxy.scrollTo(current,anchor:.center) } } }
             }
@@ -1168,7 +1185,7 @@ struct MediaPlayerView:View {
                 .onEnded { _ in resizing=false;UserDefaults.standard.set(Double(listWidth),forKey:"playerListWidth") })
             .help("Drag to resize the list")
     }
-    static let narrowest:CGFloat=220,widest:CGFloat=560,settingsWidth:CGFloat=340
+    static let narrowest:CGFloat=220,widest:CGFloat=560,settingsWidth:CGFloat=300
     static let adjustWidth:CGFloat=300
     private var pointerInPanel:Bool { pointerInList || pointerInSettings || pointerInAdjust }
     /// Adjust sits between the playlist and Settings.
@@ -1742,19 +1759,14 @@ struct ItemInfo:Sendable {
     }
 }
 
-/// Puts a small button after the search field.
-struct TrailingButton:ViewModifier {
+/// The small round button at the top of a panel: close, or search.
+struct HeaderButton:View {
     let symbol:String
     let help:String
     let action:()->Void
-    func body(content:Content)->some View {
-        HStack(spacing:8) {
-            content
-            Button(action:action) {
-                Image(systemName:symbol).font(.system(size:12,weight:.semibold)).frame(width:28,height:28).foregroundStyle(.primary.opacity(0.75))
-                    .background(Color.primary.opacity(0.07),in:Circle())
-            }.buttonStyle(.plain).help(help).accessibilityLabel(help)
-        }
+    var body:some View {
+        Button(action:action) { Image(systemName:symbol).font(.system(size:12,weight:.semibold)).frame(width:28,height:28) }
+            .buttonStyle(PlayerButtonStyle()).help(help).accessibilityLabel(help)
     }
 }
 
@@ -1764,6 +1776,7 @@ struct PlaylistRow:View {
     @ObservedObject var model:PlayerModel
     let index:Int
     var onAdd:()->Void={}
+    static let height:CGFloat=44,gap:CGFloat=2
     @State private var hovering=false
     @State private var helpText=""
     var body:some View {
@@ -1774,17 +1787,17 @@ struct PlaylistRow:View {
         let current=model.navigator.current == index
         return Button { NSApp.keyWindow?.makeFirstResponder(nil);model.jump(to:index) } label:{
             HStack(spacing:10) {
-                PlaylistThumbnail(url:entry.url,kind:entry.kind,version:model.versions[entry.url] ?? 0).frame(width:44,height:32).clipShape(RoundedRectangle(cornerRadius:5))
-                Text(verbatim:model.title(index)).font(.system(size:12,weight:current ? .semibold:.regular)).lineLimit(1)
+                PlaylistThumbnail(url:entry.url,kind:entry.kind,version:model.versions[entry.url] ?? 0).frame(width:44,height:32).clipShape(RoundedRectangle(cornerRadius:7,style:.continuous))
+                Text(verbatim:model.title(index)).font(.system(size:13,weight:current ? .semibold:.regular)).lineLimit(1)
                 Spacer(minLength:0)
                 if hovering {
                     Button { model.remove([index]) } label:{ Image(systemName:"xmark").font(.system(size:10,weight:.bold)).frame(width:20,height:20).foregroundStyle(.secondary) }
                         .buttonStyle(.plain).help("Remove from the list (the file stays)")
-                } else if current {
-                    Image(systemName:entry.kind == .photo ? "eye.fill":"speaker.wave.2.fill").font(.system(size:10)).foregroundStyle(.tint)
+                } else if current,entry.kind != .photo {
+                    Image(systemName:"speaker.wave.2.fill").font(.system(size:10)).foregroundStyle(.tint)
                 }
-            }.padding(.horizontal,10).padding(.vertical,5)
-                .background(current ? AnyShapeStyle(.tint.opacity(0.18)):hovering ? AnyShapeStyle(Color.primary.opacity(0.05)):AnyShapeStyle(Color.clear),in:RoundedRectangle(cornerRadius:8))
+            }.padding(.leading,6).padding(.trailing,10).frame(height:Self.height)
+                .background(current ? AnyShapeStyle(.tint.opacity(0.16)):hovering ? AnyShapeStyle(Color.primary.opacity(0.05)):AnyShapeStyle(Color.clear),in:RoundedRectangle(cornerRadius:11,style:.continuous))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
             .help(helpText)

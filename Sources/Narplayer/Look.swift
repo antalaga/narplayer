@@ -188,7 +188,7 @@ struct AdjustPanel:View {
             }
                 .controlSize(.regular).padding(.horizontal,6)
                 .disabled(model.saving == nil && !model.canSave).help(model.saving == nil ? "Save (⌘S)":"Click to stop saving")
-                .modifier(TrailingButton(symbol:"xmark",help:"Close Adjust") { model.adjustShown=false })
+            HeaderButton(symbol:"xmark",help:"Close Adjust") { model.adjustShown=false }
         }.padding(.horizontal,10).padding(.vertical,7).foregroundStyle(.primary)
     }
     private func button(_ symbol:String,_ help:String,on:Bool=false,action:@escaping ()->Void)->some View {
