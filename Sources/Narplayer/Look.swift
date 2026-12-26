@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import AVFoundation
 import CoreImage
+import Vision
 import NarplayerCore
 
 /// How a photo or video is shown: turned, cropped, corrected. The file changes only with Save.
@@ -71,7 +72,28 @@ struct Look:Equatable {
             guard let context=CGContext(data:raw.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else { return false }
             context.draw(image,in:CGRect(x:0,y:0,width:w,height:h));return true
         }
-        return drawn ? Straighten.angle(grey:grey,width:w,height:h):nil
+        return drawn ? Straighten.angle(grey:grey,width:w,height:h,people:people(whole)):nil
+    }
+    /// How far each person in a picture leans, in degrees clockwise: the line between the eyes, and the body from hips to neck.
+    static func people(_ picture:CGImage)->[Double] {
+        let faces=VNDetectFaceLandmarksRequest(),bodies=VNDetectHumanBodyPoseRequest()
+        try? VNImageRequestHandler(cgImage:picture).perform([faces,bodies])
+        let size=CGSize(width:picture.width,height:picture.height)
+        func middle(_ part:VNFaceLandmarkRegion2D?)->CGPoint? {
+            guard let points=part?.pointsInImage(imageSize:size),!points.isEmpty else { return nil }
+            return CGPoint(x:points.map(\.x).reduce(0,+)/CGFloat(points.count),y:points.map(\.y).reduce(0,+)/CGFloat(points.count))
+        }
+        var leans=(faces.results ?? []).compactMap { face -> Double? in
+            // Very small faces are too rough to measure.
+            guard face.confidence>0.5,let a=middle(face.landmarks?.leftEye),let b=middle(face.landmarks?.rightEye),hypot(b.x-a.x,b.y-a.y)>12 else { return nil }
+            let (left,right)=a.x<b.x ? (a,b):(b,a)
+            return atan2(left.y-right.y,right.x-left.x)*180 / .pi
+        }
+        for body in bodies.results ?? [] {
+            guard let neck=try? body.recognizedPoint(.neck),let hips=try? body.recognizedPoint(.root),neck.confidence>0.4,hips.confidence>0.4 else { continue }
+            leans.append(atan2((neck.x-hips.x)*size.width,(neck.y-hips.y)*size.height)*180 / .pi)
+        }
+        return leans
     }
     /// The picture with this look, with its corner at 0,0.
     func apply(to image:CIImage)->CIImage {
@@ -116,11 +138,17 @@ extension PlayerModel {
         if look.auto != nil { look.auto=nil;return }
         study(moments:8) { Look.Auto(for:$0) } then:{ model,found in if let found { model.look.auto=found } }
     }
-    /// Straighten on or off: a leaning horizon, wall or printed photo is made level.
+    /// Straighten on or off: the picture stands level, judged by its lines and its people.
     func toggleStraight() {
         guard canZoom else { return }
         if look.tilt != 0 { look.tilt=0;return }
-        study { $0.first.flatMap(Look.lean) } then:{ model,found in if let found { model.look.tilt=found } else { model.showNote("Already straight") } }
+        let turned=Look(turns:look.turns)
+        study { (pictures:[CGImage])->Double? in
+            // As it is turned now, so the people stand on their feet.
+            guard let picture=pictures.first else { return nil }
+            let upright=turned.apply(to:CIImage(cgImage:picture))
+            return (turned.turns == 0 ? picture:Colouring.context.createCGImage(upright,from:upright.extent)).flatMap(Look.lean)
+        } then:{ model,found in if let found { model.look.tilt=found } else { model.showNote("Already straight") } }
     }
     /// Looks at the photo, or at frames of the video, in the background: the frame on screen, or some moments from start to end.
     private func study<Found:Sendable>(moments:Int=1,_ look:@escaping @Sendable ([CGImage])->Found?,then done:@escaping @MainActor (PlayerModel,Found?)->Void) {
