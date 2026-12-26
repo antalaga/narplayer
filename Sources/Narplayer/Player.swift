@@ -862,7 +862,11 @@ struct MediaPlayerView:View {
     @State private var pointerInSettings=false
     @State private var pointerInAdjust=false
     @FocusState private var searchFocused:Bool
-    @State private var searchShown=false
+    /// The height of the rows, saved for the small size. Nil: up to nine and a half rows.
+    @State private var listHeight=(UserDefaults.standard.object(forKey:"playerListHeight") as? Double).map { CGFloat($0) }
+    @State private var headerHeight:CGFloat=0
+    @State private var windowHeight:CGFloat=0
+    @State private var heightAtStart:CGFloat=0
     var body:some View {
         ZStack {
             ZStack {
@@ -955,21 +959,25 @@ struct MediaPlayerView:View {
             HStack(alignment:.top,spacing:Self.panelGap) {
                 if model.listShown { playlist.modifier(PanelSurface()).frame(width:listWidth).transition(.move(edge:.leading)) }
                 Spacer(minLength:0)
-                if model.adjustShown {
-                    AdjustPanel(model:model).frame(width:Self.adjustWidth).modifier(PanelSurface()).onHover { pointerInAdjust=$0 }
-                        .transition(.move(edge:.top).combined(with:.opacity))
-                    Spacer(minLength:0)
-                }
                 if model.settingsShown { settingsPanel.modifier(PanelSurface()).frame(width:Self.settingsWidth).transition(.move(edge:.trailing)) }
             }
             // No minimum: panels that do not fit must not make the player wider than its window.
             .frame(minWidth:0,maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
             .padding(.horizontal,Self.panelGap).padding(.top,Self.panelGap).padding(.bottom,Self.panelBottom)
+            // Adjust is in the middle of the window. It moves aside only as far as an open panel needs.
+            VStack {
+                if model.adjustShown {
+                    AdjustPanel(model:model).frame(width:Self.adjustWidth).modifier(PanelSurface()).onHover { pointerInAdjust=$0 }
+                        .offset(x:adjustShift).transition(.move(edge:.top).combined(with:.opacity))
+                }
+                Spacer(minLength:0)
+            }.frame(minWidth:0,maxWidth:.infinity).padding(.top,Self.panelGap)
             VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
         }
         .background(GeometryReader { proxy in
             Color.clear
-                .onAppear { windowWidth=proxy.size.width;clampListWidth() }
+                .onAppear { windowWidth=proxy.size.width;windowHeight=proxy.size.height;clampListWidth() }
+                .onChange(of:proxy.size.height) { windowHeight=$0 }
                 .onChange(of:proxy.size.width) { width in windowWidth=width;fitPanels() }
         })
         .animation(.easeOut(duration:0.18),value:model.listShown)
@@ -998,7 +1006,7 @@ struct MediaPlayerView:View {
         .onChange(of:model.item?.kind) { kind in if kind == .photo { volumeShown=false } }
         // A closed list must not leave the pointer marked inside it, or swipes and the scroll wheel stop working.
         .onChange(of:model.listShown) { shown in
-            if shown { makeRoom(keepList:true);if !adjustFits { model.adjustShown=false } } else { pointerInList=false;dropTarget=false;searchShown=false;model.stopIndexing() }
+            if shown { makeRoom(keepList:true);if !adjustFits { model.adjustShown=false } } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
         }
         .onChange(of:model.settingsShown) { shown in if shown { makeRoom(keepList:false);if !adjustFits { model.adjustShown=false } } else { pointerInSettings=false } }
         // A new size is chosen in Settings, so Settings stays open when the others no longer fit.
@@ -1016,7 +1024,6 @@ struct MediaPlayerView:View {
         // ⌘F: the list opens first, then the search field takes the cursor.
         .onChange(of:model.searchRequest) { _ in
             model.listShown=true
-            searchShown=true
             DispatchQueue.main.asyncAfter(deadline:.now()+0.25) { searchFocused=true }
         }
     }
@@ -1114,45 +1121,30 @@ struct MediaPlayerView:View {
         .foregroundStyle(.primary)
         .onHover { pointerInSettings=$0 }
     }
-    /// One line over the list: what it shows, the search and ×. The search takes the line while it is in use.
+    /// Over the list: the search, and the kinds of file to show.
     @ViewBuilder var listHeader:some View {
-        if searchShown || !model.search.isEmpty {
-            HStack(spacing:6) {
-                Image(systemName:"magnifyingglass").font(.system(size:12*u)).foregroundStyle(.secondary)
-                TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13*u)).focused($searchFocused)
-                HeaderButton(symbol:"xmark",help:"Close the search") { model.search="";searchShown=false;NSApp.keyWindow?.makeFirstResponder(nil) }
-            }
-        } else {
-            HStack(spacing:2) {
-                // Only the kinds that are in the selection; nothing to choose when there is one kind.
-                if model.navigator.filters.isEmpty { listTitle("Playlist") } else {
-                    Menu {
-                        Picker("Show",selection:Binding(get:{ model.filter },set:{ model.filter=$0 })) {
-                            ForEach(model.navigator.filters,id:\.self) { filter in Text(verbatim:Self.filterTitle(filter)).tag(filter) }
-                        }.pickerStyle(.inline).labelsHidden()
-                    } label:{
-                        HStack(spacing:4) {
-                            listTitle(model.filter == .all ? "Playlist":Self.filterTitle(model.filter))
-                            Image(systemName:"chevron.down").font(.system(size:9*u,weight:.semibold)).foregroundStyle(.secondary)
-                        }.contentShape(Rectangle())
-                    }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Show all, or only one kind")
-                }
-                Spacer(minLength:4)
-                HeaderButton(symbol:"magnifyingglass",help:"Search (⌘F)") { openSearch() }
+        VStack(spacing:8*u) {
+            HStack(spacing:4*u) {
+                HStack(spacing:6*u) {
+                    Image(systemName:"magnifyingglass").font(.system(size:12*u)).foregroundStyle(.secondary)
+                    TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13*u)).focused($searchFocused)
+                    if !model.search.isEmpty {
+                        Button { model.search="" } label:{ Image(systemName:"xmark.circle.fill").font(.system(size:12*u)).foregroundStyle(.secondary) }.buttonStyle(.plain).help("Clear the search")
+                    }
+                }.padding(.horizontal,10*u).frame(height:28*u).background(Color.primary.opacity(0.05),in:Capsule())
                 HeaderButton(symbol:"xmark",help:"Close the list") { model.listShown=false }
             }
+            // Only the kinds that are in the selection; nothing to choose when there is one kind.
+            if !model.navigator.filters.isEmpty {
+                PillTabs(options:model.navigator.filters.map { ($0,Self.filterTitle($0)) },selection:Binding(get:{ model.filter },set:{ model.filter=$0 }))
+            }
         }
-    }
-    private func listTitle(_ text:String)->some View { Text(verbatim:text).font(.system(size:13*u,weight:.semibold)) }
-    /// The field appears first, then it takes the cursor.
-    private func openSearch() {
-        searchShown=true
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.05) { searchFocused=true }
     }
     /// The items in the selection, with a filter. A click plays an item.
     var playlist:some View {
         VStack(alignment:.leading,spacing:0) {
-            listHeader.frame(height:28*u).padding(.leading,14*u).padding(.trailing,10*u).padding(.vertical,10*u)
+            listHeader.padding(.horizontal,10*u).padding(.vertical,10*u)
+                .background(GeometryReader { proxy in Color.clear.onAppear { headerHeight=proxy.size.height }.onChange(of:proxy.size.height) { headerHeight=$0 } })
             if model.listed.isEmpty {
                 Text("Nothing found").font(.system(size:12*u)).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.top,6).padding(.bottom,18)
             }
@@ -1164,15 +1156,17 @@ struct MediaPlayerView:View {
                         }
                     }.padding(.horizontal,8).padding(.bottom,8)
                 }
-                // As tall as its files, up to nine and a half: the half row shows that there are more.
-                .frame(maxHeight:min(9.5,CGFloat(model.listed.count))*(PlaylistRow.height+PlaylistRow.gap)+8)
+                // As tall as its files, up to nine and a half (the half row shows that there are more) or up to the height chosen by dragging.
+                .frame(maxHeight:rowsHeight)
                 .contextMenu { Button("Add Files…") { chooseFiles() } }
                 .onAppear { if let current=model.navigator.current { proxy.scrollTo(current,anchor:.center) } }
                     .onChange(of:model.navigator.current) { current in if let current { withAnimation { proxy.scrollTo(current,anchor:.center) } } }
             }
         }
         .foregroundStyle(.primary)
-        .overlay(alignment:.trailing) { resizeHandle }
+        .overlay(alignment:.trailing) { resizeHandle(wide:true,tall:false).frame(width:6) }
+        .overlay(alignment:.bottom) { resizeHandle(wide:false,tall:true).frame(height:8) }
+        .overlay(alignment:.bottomTrailing) { resizeHandle(wide:true,tall:true).frame(width:20,height:20) }
         .onHover { pointerInList=$0 }
         // Files dropped on the list join it at the end.
         .onDrop(of:[UTType.fileURL],isTargeted:$dropTarget) { providers in
@@ -1182,24 +1176,53 @@ struct MediaPlayerView:View {
         .onAppear { model.readInfo() }
         .onChange(of:model.search) { text in if !text.isEmpty { model.readInfo() } }
     }
-    /// A thin strip on the list's edge: drag it to make the list wider or narrower.
-    var resizeHandle:some View {
-        Rectangle().fill(Color.primary.opacity(resizing ? 0.25:0.001)).frame(width:6)
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+    /// The height of all the rows, and of those that show.
+    private var allRowsHeight:CGFloat { CGFloat(model.listed.count)*(PlaylistRow.height+PlaylistRow.gap)+8 }
+    private var rowsHeight:CGFloat { min(allRowsHeight,listHeight.map { $0*u } ?? 9.5*(PlaylistRow.height+PlaylistRow.gap)+8) }
+    /// The room for rows between the top of the list and the control bar.
+    private var roomForRows:CGFloat { max(0,windowHeight-Self.panelGap-Self.panelBottom-headerHeight) }
+    /// A thin strip on an edge or a corner of the list: drag it to change the width, the height or both.
+    /// The list is never taller than its files need.
+    func resizeHandle(wide:Bool,tall:Bool)->some View {
+        Color.primary.opacity(0.001)
+            .onHover { inside in if inside { Self.resizeCursor(wide:wide,tall:tall).push() } else { NSCursor.pop() } }
             .gesture(DragGesture(minimumDistance:1,coordinateSpace:.global)
                 .onChanged { drag in
-                    if !resizing { resizing=true;widthAtStart=listWidth }
-                    listWidth=min(Self.widest,max(Self.narrowest,widthAtStart+drag.translation.width))
-                    clampListWidth()
+                    if !resizing { resizing=true;widthAtStart=listWidth;heightAtStart=min(rowsHeight,roomForRows) }
+                    if wide {
+                        listWidth=min(Self.widest,max(Self.narrowest,widthAtStart+drag.translation.width))
+                        clampListWidth()
+                    }
+                    if tall {
+                        let least=2.5*(PlaylistRow.height+PlaylistRow.gap)
+                        listHeight=max(least,min(heightAtStart+drag.translation.height,min(allRowsHeight,roomForRows)))/u
+                    }
                 }
-                .onEnded { _ in resizing=false;UserDefaults.standard.set(Double(listWidth/u),forKey:"playerListWidth") })
+                .onEnded { _ in
+                    resizing=false
+                    if wide { UserDefaults.standard.set(Double(listWidth/u),forKey:"playerListWidth") }
+                    if tall,let listHeight { UserDefaults.standard.set(Double(listHeight),forKey:"playerListHeight") }
+                })
             .help("Drag to resize the list")
+    }
+    private static func resizeCursor(wide:Bool,tall:Bool)->NSCursor {
+        guard wide else { return .resizeUpDown }
+        guard tall else { return .resizeLeftRight }
+        if #available(macOS 15.0,*) { return .frameResize(position:.bottomRight,directions:.all) }
+        return .crosshair
     }
     static var narrowest:CGFloat { 220*PanelSize.current.scale }
     static var widest:CGFloat { 560*PanelSize.current.scale }
     static var settingsWidth:CGFloat { 300*PanelSize.current.scale }
     static var adjustWidth:CGFloat { 300*PanelSize.current.scale }
     private var pointerInPanel:Bool { pointerInList || pointerInSettings || pointerInAdjust }
+    /// How far Adjust moves from the middle, so it does not lie on the playlist or Settings.
+    private var adjustShift:CGFloat {
+        guard windowWidth>0 else { return 0 }
+        let middle=(windowWidth-Self.adjustWidth)/2,gap=Self.panelGap
+        let left=gap+(model.listShown ? listWidth+gap:0),right=windowWidth-gap-(model.settingsShown ? Self.settingsWidth+gap:0)-Self.adjustWidth
+        return max(left,min(middle,right))-middle
+    }
     /// Adjust sits between the playlist and Settings.
     private var adjustFits:Bool {
         guard model.adjustShown,windowWidth>0 else { return true }
@@ -1775,6 +1798,28 @@ struct ItemInfo:Sendable {
             }
         }
         return info
+    }
+}
+
+/// Pages or kinds to choose from, side by side: the chosen one has the app colour. The same in the playlist and Settings.
+struct PillTabs<Value:Hashable>:View {
+    let options:[(Value,String)]
+    @Binding var selection:Value
+    @AppStorage(PanelSize.key) private var size=PanelSize.medium
+    private var u:CGFloat { size.scale }
+    var body:some View {
+        HStack(spacing:0) {
+            ForEach(options.indices,id:\.self) { index in
+                let on=options[index].0 == selection
+                Button { selection=options[index].0 } label:{
+                    Text(verbatim:options[index].1).font(.system(size:13*u,weight:on ? .semibold:.regular)).lineLimit(1).minimumScaleFactor(0.8)
+                        .foregroundStyle(.primary.opacity(on ? 1:0.6))
+                        .frame(maxWidth:.infinity).frame(height:28*u)
+                        .background(on ? AnyShapeStyle(.tint.opacity(0.16)):AnyShapeStyle(Color.clear),in:Capsule())
+                        .contentShape(Capsule())
+                }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected:[])
+            }
+        }.background(Color.primary.opacity(0.05),in:Capsule())
     }
 }
 

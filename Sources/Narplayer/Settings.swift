@@ -171,37 +171,25 @@ struct SettingsView:View {
             }
         }.padding(.horizontal,16*u).padding(.bottom,10*u)
     }
-    private var tabs:some View {
-        HStack(spacing:0) {
-            ForEach(Page.allCases) { item in
-                Button { page=item } label:{
-                    Text(item.rawValue).font(.system(size:13*u,weight:page == item ? .semibold:.regular))
-                        .foregroundStyle(.primary.opacity(page == item ? 1:0.6))
-                        .frame(maxWidth:.infinity).frame(height:28*u)
-                        .background(page == item ? AnyShapeStyle(.tint.opacity(0.16)):AnyShapeStyle(Color.clear),in:Capsule())
-                        .contentShape(Capsule())
-                }.buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected:[])
-            }
-        }.background(Color.primary.opacity(0.05),in:Capsule()).padding(.horizontal,-6*u)
-    }
+    private var tabs:some View { PillTabs(options:Page.allCases.map { ($0,$0.rawValue) },selection:$page).padding(.horizontal,-6*u) }
 
     @ViewBuilder private var general:some View {
-        toggle("Shuffle",$shuffle)
-        toggle("Repeat the list",$repeats)
-        setting("App colour") {
+        toggle("Play in random order",$shuffle,"Shuffle: the next file is chosen at random.")
+        toggle("Repeat the playlist",$repeats,"After the last file, start again with the first one.")
+        setting("App colour","The colour of buttons and selections, and a light tone around the picture.") {
             ForEach(ThemeColour.allCases,id:\.rawValue) { choice in
                 DotChoice(name:choice.name,fill:AnyShapeStyle(Color(nsColor:choice.colour)),on:theme == choice.rawValue) { theme=choice.rawValue }
             }
         }
-        menu("Panel size",$size,PanelSize.allCases.map { ($0,$0.name) })
-        menu("Panel colour",$panelAppearance,PanelAppearance.allCases.map { ($0,$0.name) })
-        setting("Default player") {
+        menu("Panel size","How large the playlist, Settings and Adjust are.",$size,PanelSize.allCases.map { ($0,$0.name) })
+        menu("Light or dark panels","System follows your Mac. Light and Dark stay the same all day.",$panelAppearance,PanelAppearance.allCases.map { ($0,$0.name) })
+        setting("Open files with Nar Player",defaultStatus) {
             Button(defaultFor.allSatisfy { $0 } ? "Change…":"Set…") {
                 DefaultPlayer.ask()
                 Task { try? await Task.sleep(nanoseconds:1_500_000_000);defaultFor=DefaultPlayer.status() }
             }.controlSize(size == .small ? .small:.regular)
-        }.help(defaultStatus).onAppear { defaultFor=DefaultPlayer.status() }
-        setting("All settings") {
+        }.onAppear { defaultFor=DefaultPlayer.status() }
+        setting("Reset all settings","Everything here goes back to how it was at the start.") {
             Button("Reset…") { askReset=true }.controlSize(size == .small ? .small:.regular)
                 .alert("Reset all settings?",isPresented:$askReset) {
                     Button("Reset",role:.destructive) { PlayerSettings.reset() }
@@ -217,37 +205,37 @@ struct SettingsView:View {
         return "Finder opens \(names.joined(separator:" and ").lowercased()) in Narplayer."
     }
     @ViewBuilder private var photo:some View {
-        menu("Full-screen background",$photoBackground,StageBackground.allCases.map { ($0.rawValue,$0.name) })
-        toggle("Full-screen glass",$photoGlass)
+        menu("Background in full screen","What fills the space around the photo. Ambient is a soft glow in its own colours.",$photoBackground,StageBackground.allCases.map { ($0.rawValue,$0.name) })
+        toggle("Frosted glass in full screen",$photoGlass,"Your desktop shines through softly around the photo.")
     }
     @ViewBuilder private var video:some View {
-        menu("Full-screen background",$videoBackground,StageBackground.allCases.map { ($0.rawValue,$0.name) })
-        menu("When a video ends",$videoEnd,ItemEnd.allCases.map { ($0.rawValue,$0.name) })
+        menu("Background in full screen","What fills the space around the video. Ambient is a soft glow in its own colours.",$videoBackground,StageBackground.allCases.map { ($0.rawValue,$0.name) })
+        menu("When a video ends","What happens after the last second of a video.",$videoEnd,ItemEnd.allCases.map { ($0.rawValue,$0.name) })
     }
     @ViewBuilder private var audio:some View {
-        menu("View",Binding(get:{ SongScene(rawValue:songView) ?? .defaultScene },set:{ songView=$0.rawValue }),SongScene.allCases.map { ($0,$0.name) })
-        menu("Mood",$songColours,SongColours.allCases.map { ($0.rawValue,$0.name) })
-        setting("Colour") {
+        menu("Visualization","The moving picture while a song plays. A click on it shows the next one.",Binding(get:{ SongScene(rawValue:songView) ?? .defaultScene },set:{ songView=$0.rawValue }),SongScene.allCases.map { ($0,$0.name) })
+        menu("Colour mood","How soft or strong the colours of the visualization are.",$songColours,SongColours.allCases.map { ($0.rawValue,$0.name) })
+        setting("Visualization colour","The colours of the visualization.") {
             ForEach(SongPalette.allCases,id:\.rawValue) { family in
                 DotChoice(name:family.name,fill:paletteFill(family),on:songPalette == family) { songPalette=family }
             }
         }
-        menu("When a song ends",$songEnd,ItemEnd.allCases.map { ($0.rawValue,$0.name) })
+        menu("When a song ends","What happens after the last second of a song.",$songEnd,ItemEnd.allCases.map { ($0.rawValue,$0.name) })
     }
 
-    /// One setting on one line: its name on the left, its control on the right.
-    private func setting<Content:View>(_ title:String,@ViewBuilder content:()->Content)->some View {
+    /// One setting on one line: its name on the left, its control on the right. Resting the pointer on it explains it.
+    private func setting<Content:View>(_ title:String,_ about:String,@ViewBuilder content:()->Content)->some View {
         HStack(spacing:4) {
             Text(title).font(.system(size:13*u)).lineLimit(1)
             Spacer(minLength:8)
             content()
-        }.frame(height:34*u)
+        }.frame(height:34*u).contentShape(Rectangle()).help(about)
     }
-    private func toggle(_ title:String,_ on:Binding<Bool>)->some View {
-        setting(title) { Toggle(title,isOn:on).toggleStyle(.switch).controlSize(size == .small ? .mini:size == .medium ? .small:.regular).labelsHidden() }
+    private func toggle(_ title:String,_ on:Binding<Bool>,_ about:String)->some View {
+        setting(title,about) { Toggle(title,isOn:on).toggleStyle(.switch).controlSize(size == .small ? .mini:size == .medium ? .small:.regular).labelsHidden() }
     }
-    private func menu<Value:Hashable>(_ title:String,_ selection:Binding<Value>,_ options:[(Value,String)])->some View {
-        setting(title) {
+    private func menu<Value:Hashable>(_ title:String,_ about:String,_ selection:Binding<Value>,_ options:[(Value,String)])->some View {
+        setting(title,about) {
             Menu {
                 Picker(title,selection:selection) { ForEach(options.indices,id:\.self) { Text(options[$0].1).tag(options[$0].0) } }
                     .pickerStyle(.inline).labelsHidden()
