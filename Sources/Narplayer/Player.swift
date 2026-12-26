@@ -1110,7 +1110,7 @@ struct MediaPlayerView:View {
     }
     /// Settings, on the right side, closed with × or Esc.
     var settingsPanel:some View {
-        SettingsView(close:{ model.settingsShown=false })
+        SettingsView(kind:model.item?.kind,close:{ model.settingsShown=false })
         .foregroundStyle(.primary)
         .onHover { pointerInSettings=$0 }
     }

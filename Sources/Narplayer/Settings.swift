@@ -97,7 +97,7 @@ enum PlayerSettings {
 
 /// Settings open in a panel on the right side of the player window (see MediaPlayerView.settingsPanel).
 @MainActor enum SettingsPages {
-    /// Self-test: draws each page, as wide as the panel, to OUT-general.png, OUT-photo.png, OUT-audio.png
+    /// Self-test: draws each page, as wide as the panel, to OUT-photo.png, OUT-audio.png
     /// and OUT-video.png, light or dark.
     static func draw(to output:URL,dark:Bool=false) {
         for page in SettingsView.Page.allCases {
@@ -115,15 +115,17 @@ enum PlayerSettings {
 }
 
 struct SettingsView:View {
+    /// The settings for one kind of file, under the general ones.
     enum Page:String,CaseIterable,Identifiable {
-        case general="General",photo="Photo",audio="Audio",video="Video"
+        case photo="Photo",audio="Audio",video="Video"
         var id:String { rawValue }
+        init(_ kind:PlayItem.Kind?) { switch kind { case .audio?:self = .audio;case .video?:self = .video;default:self = .photo } }
     }
-    /// The page shown last opens again.
-    static let pageKey="settingsPage"
     @State private var page:Page
+    /// The kind of the file on screen: its page is the one chosen.
+    private let kind:PlayItem.Kind?
     private let close:()->Void
-    init(page:Page?=nil,close:@escaping ()->Void={}) { self.close=close;_page=State(initialValue:page ?? Page(rawValue:UserDefaults.standard.string(forKey:Self.pageKey) ?? "") ?? .general) }
+    init(kind:PlayItem.Kind?=nil,page:Page?=nil,close:@escaping ()->Void={}) { self.kind=kind;self.close=close;_page=State(initialValue:page ?? Page(kind)) }
     @AppStorage(PlayerSettings.shuffleKey) private var shuffle=false
     @AppStorage(PlayerSettings.repeatKey) private var repeats=false
     @AppStorage(ThemeColour.key) private var theme=ThemeColour.ocean.rawValue
@@ -144,37 +146,43 @@ struct SettingsView:View {
     private var u:CGFloat { size.scale }
     var body:some View {
         VStack(spacing:0) {
-            HStack(spacing:8) {
-                HStack(spacing:0) {
-                    ForEach(Page.allCases) { item in
-                        Button { page=item } label:{
-                            Text(item.rawValue).font(.system(size:13*u,weight:page == item ? .semibold:.regular))
-                                .foregroundStyle(.primary.opacity(page == item ? 1:0.6))
-                                .frame(maxWidth:.infinity).frame(height:28*u)
-                                .background(page == item ? AnyShapeStyle(.tint.opacity(0.16)):AnyShapeStyle(Color.clear),in:Capsule())
-                                .contentShape(Capsule())
-                        }.buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected:[])
-                    }
-                }
+            HStack {
+                Text("Settings").font(.system(size:13*u,weight:.semibold))
+                Spacer()
                 HeaderButton(symbol:"xmark",help:"Close Settings",action:close)
-            }.padding(.leading,8*u).padding(.trailing,10*u).padding(.vertical,10*u)
-            // Only as tall as the page. It scrolls when the window is too low for it.
+            }.padding(.leading,16*u).padding(.trailing,10*u).padding(.vertical,10*u)
+            // Only as tall as its rows. It scrolls when the window is too low for them.
             ViewThatFits(in:.vertical) {
                 rows
                 ScrollView { rows }
             }
         }
-        .onChange(of:page) { new in UserDefaults.standard.set(new.rawValue,forKey:Self.pageKey) }
+        .onChange(of:kind) { new in if new != nil { page=Page(new) } }
     }
+    /// The general settings are always there. Under them are those for photos, songs or videos.
     private var rows:some View {
         VStack(spacing:0) {
+            general
+            tabs.padding(.top,8*u).padding(.bottom,6*u)
             switch page {
-            case .general:general
             case .photo:photo
             case .audio:audio
             case .video:video
             }
         }.padding(.horizontal,16*u).padding(.bottom,10*u)
+    }
+    private var tabs:some View {
+        HStack(spacing:0) {
+            ForEach(Page.allCases) { item in
+                Button { page=item } label:{
+                    Text(item.rawValue).font(.system(size:13*u,weight:page == item ? .semibold:.regular))
+                        .foregroundStyle(.primary.opacity(page == item ? 1:0.6))
+                        .frame(maxWidth:.infinity).frame(height:28*u)
+                        .background(page == item ? AnyShapeStyle(.tint.opacity(0.16)):AnyShapeStyle(Color.clear),in:Capsule())
+                        .contentShape(Capsule())
+                }.buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected:[])
+            }
+        }.background(Color.primary.opacity(0.05),in:Capsule()).padding(.horizontal,-6*u)
     }
 
     @ViewBuilder private var general:some View {
