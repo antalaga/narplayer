@@ -1125,7 +1125,9 @@ struct MediaPlayerView:View {
             HStack(spacing:4*u) {
                 HStack(spacing:6*u) {
                     Image(systemName:"magnifyingglass").font(.system(size:12*u)).foregroundStyle(.secondary)
-                    TextField("Search",text:$model.search).textFieldStyle(.plain).font(.system(size:13*u)).focused($searchFocused)
+                    TextField("",text:$model.search).textFieldStyle(.plain).font(.system(size:13*u)).focused($searchFocused).accessibilityLabel("Search")
+                        // The field's own hint keeps a dark colour on a dark panel.
+                        .overlay(alignment:.leading) { if model.search.isEmpty { Text("Search").font(.system(size:13*u)).foregroundStyle(.secondary).allowsHitTesting(false) } }
                     if !model.search.isEmpty {
                         Button { model.search="" } label:{ Image(systemName:"xmark.circle.fill").font(.system(size:12*u)).foregroundStyle(.secondary) }.buttonStyle(.plain).help("Clear the search")
                     }

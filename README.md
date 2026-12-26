@@ -18,7 +18,7 @@
 <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/github/license/antalaga/narplayer?style=flat-square&color=8E1B33"></a>
 </p>
 
-<p align="center"><img src="docs/images/player.png" width="640" alt="Nar Player showing a photo, with the control bar and the playlist button"></p>
+<p align="center"><img src="docs/images/player.png" width="640" alt="Nar Player showing a photo, with the playlist, the Adjust panel and the control bar"></p>
 
 ## Why Nar Player
 
@@ -77,6 +77,12 @@ There is no network code, no account and no analytics. It cannot send anything.
 | ⌘F | Search the list |
 | ⌃⌘S | Show or hide the list |
 </details>
+
+## Fixed in one click
+
+Press **A** to open Adjust. **Straighten** makes a leaning photo stand level, judged by its lines and its people. **Auto** corrects light, contrast and colour, for photos and videos. You can also rotate and crop.
+
+**Save** keeps the same file and the same name. The original goes to the Trash, and **⌘Z** brings it back.
 
 ## Bigger than the screen
 
