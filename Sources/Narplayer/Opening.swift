@@ -193,7 +193,7 @@ import NarplayerCore
         return abs(ratio-1)<0.03 ? image:nil
     }
     /// The first frame of a video, turned as it plays.
-    private nonisolated static func firstFrame(_ asset:AVURLAsset,longest:CGFloat) async -> CGImage? {
+    nonisolated static func firstFrame(_ asset:AVURLAsset,longest:CGFloat) async -> CGImage? {
         let generator=AVAssetImageGenerator(asset:asset)
         generator.appliesPreferredTrackTransform=true
         generator.maximumSize=CGSize(width:longest,height:longest)

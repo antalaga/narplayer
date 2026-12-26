@@ -102,7 +102,7 @@ final class PlayerWindow:NSWindow {
             if NSMouseInRect(point,self.frame,false),point.y>self.frame.maxY-40,point.x<self.frame.minX+100 { return }
             self.setButtons(false)
             // In full screen the resting pointer hides too, but not over the bar or an open panel.
-            if self.isKeyWindow,self.styleMask.contains(.fullScreen),!self.model.listShown,!self.model.settingsShown,
+            if self.isKeyWindow,self.styleMask.contains(.fullScreen),!self.model.listShown,!self.model.settingsShown,!self.model.adjustShown,
                point.y>self.frame.minY+MediaPlayerView.barZone { NSCursor.setHiddenUntilMouseMoves(true) }
         }
     }
@@ -142,6 +142,9 @@ final class PlayerWindow:NSWindow {
     @objc func zoomInPicture(_ sender:Any?) { model.zoomStep(1) }
     @objc func zoomOutPicture(_ sender:Any?) { model.zoomStep(-1) }
     @objc func wholePicture(_ sender:Any?) { model.resetZoom() }
+    @objc func rotateLeft(_ sender:Any?) { model.rotate(clockwise:false) }
+    @objc func rotateRight(_ sender:Any?) { model.rotate(clockwise:true) }
+    @objc func toggleAdjust(_ sender:Any?) { model.adjustShown.toggle() }
     @objc func togglePlayback(_ sender:Any?) { model.togglePlay() }
     @objc func nextItem(_ sender:Any?) { model.next() }
     @objc func previousItem(_ sender:Any?) { model.previous() }
@@ -156,7 +159,8 @@ final class PlayerWindow:NSWindow {
         case #selector(showInFinder(_:)),#selector(showInfo(_:)),#selector(copy(_:)): return kind != nil
         case #selector(moveToTrash(_:)): return kind != nil && !typing
         case #selector(togglePlaylist(_:)): item.title=model.listShown ? "Hide Playlist":"Show Playlist";return true
-        case #selector(zoomInPicture(_:)),#selector(zoomOutPicture(_:)),#selector(wholePicture(_:)): return model.canZoom && !typing
+        case #selector(zoomInPicture(_:)),#selector(zoomOutPicture(_:)),#selector(wholePicture(_:)),#selector(rotateLeft(_:)),#selector(rotateRight(_:)): return model.canZoom && !typing
+        case #selector(toggleAdjust(_:)): item.title=model.adjustShown ? "Hide Adjust":"Show Adjust";return model.canZoom || model.adjustShown
         case #selector(togglePlayback(_:)): item.title=model.clock.playing ? "Pause":"Play";return kind == .video || kind == .audio
         case #selector(nextItem(_:)),#selector(previousItem(_:)): return count>1 && !typing
         case #selector(volumeUp(_:)),#selector(volumeDown(_:)): return kind != nil && kind != .photo && !typing
@@ -381,10 +385,13 @@ final class RecentItems:NSDocumentController {
         ← or two-finger swipe right: previous
         Scroll up or down (two fingers or the wheel): volume
         Louder than 100 %: at 100 %, push up two more times (up to 200 %)
-        Space: play or pause
+        Space: play or pause (also the media keys and AirPods)
         ↑ ↓: jump forward or back (press again to jump further)
         F or double-click: full screen
         + − 0: zoom in, out, whole picture (also pinch or ⌘-scroll)
+        R and ⇧R: rotate right and left (only the view; the file stays as it is)
+        A: Adjust (rotate, mirror, brightness, contrast, colour)
+        Drag the picture: copy the file to Finder, Mail or Messages
         Click a song, or its side arrows: change the song view
         C: song colours (Soft, Night, Bright)
         Esc: leave full screen, close the volume or the list

@@ -59,10 +59,13 @@ There is no network code, no account and no analytics. It cannot send anything.
 | ← or two-finger swipe right | Previous |
 | Scroll up / down (two fingers or wheel) | Volume up / down |
 | At 100 %, push up two more times | Louder than 100 % (up to 200 %) |
-| Space | Play or pause |
+| Space, or the media keys | Play or pause |
 | ↑ ↓ | Jump forward or back (press again to jump further) |
 | F or double-click | Full screen |
 | + − 0 | Zoom in, out, whole picture |
+| R / ⇧R | Rotate right / left (only the view) |
+| A | Adjust: rotate, mirror, brightness, contrast, colour |
+| Drag the picture | Copy the file to Finder, Mail or Messages |
 | Esc | Leave full screen, close the volume or the list |
 | ⌘↑ ⌘↓ | Volume up or down |
 | ⌥⌘↓ | Mute |

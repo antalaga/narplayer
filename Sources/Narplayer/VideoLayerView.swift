@@ -11,6 +11,8 @@ struct VideoLayerView:NSViewRepresentable {
     var onPlayback:(Bool)->Void = {_ in}
     /// The player's zoom and pan (the editors leave it at none).
     var zoom=ZoomTransform()
+    /// Turned, mirrored or brighter, as chosen in Adjust.
+    var look=Look()
     /// A still of the first frame, shown until the video has a frame of its own (when the window opens).
     var poster:NSImage?=nil
     final class LayerView:NSView {
@@ -18,10 +20,21 @@ struct VideoLayerView:NSViewRepresentable {
         var zoom=ZoomTransform() { didSet { if oldValue != zoom { zoom.apply(to:layer,bounds:bounds) } } }
         var rotation=0 { didSet { if oldValue != rotation { needsLayout=true } } }
         var flip=false { didSet { if oldValue != flip { needsLayout=true } } }
+        var look=Look() {
+            didSet {
+                guard oldValue != look else { return }
+                // This view mirrors first and then turns; a look turns first.
+                rotation=(look.flip ? -look.turns:look.turns)*90;flip=look.flip
+                let filters=look.filters
+                if !filters.isEmpty { layerUsesCoreImageFilters=true }
+                contentFilters=filters
+            }
+        }
         private var readyWatch:NSKeyValueObservation?
         /// The still lies under the player layer, which covers it with the same picture once it can.
         func showPoster(_ image:NSImage?) {
-            guard let image,!playerLayer.isReadyForDisplay,let still=image.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return }
+            // The still lies flat, so it is not shown for a turned video.
+            guard let image,look.turns == 0,!look.flip,!playerLayer.isReadyForDisplay,let still=image.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return }
             layer?.contentsGravity = .resizeAspect;layer?.contents=still
             readyWatch=playerLayer.observe(\.isReadyForDisplay,options:[.new]) { [weak self] layer,_ in
                 guard layer.isReadyForDisplay else { return }
@@ -56,12 +69,13 @@ struct VideoLayerView:NSViewRepresentable {
     func makeCoordinator()->PlaybackObserver { PlaybackObserver() }
     func makeNSView(context:Context)->LayerView {
         let view=LayerView();view.setAccessibilityElement(false)
-        view.playerLayer.player=player;view.rotation=rotation;view.flip=flip;view.showPoster(poster)
+        view.playerLayer.player=player;view.rotation=rotation;view.flip=flip;view.look=look;view.showPoster(poster)
         context.coordinator.observe(player,onTime:onTime,onPlayback:onPlayback);return view
     }
     func updateNSView(_ view:LayerView,context:Context) {
         if view.playerLayer.player !== player { view.playerLayer.player=player }
-        view.rotation=rotation;view.flip=flip;view.zoom=zoom
+        if look == Look(),view.look == look { view.rotation=rotation;view.flip=flip }
+        view.look=look;view.zoom=zoom
         if view.layer?.contents == nil { view.showPoster(poster) }
         context.coordinator.observe(player,onTime:onTime,onPlayback:onPlayback)
     }

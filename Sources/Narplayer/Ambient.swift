@@ -22,7 +22,7 @@ struct AmbientBackground:View {
             ZStack {
                 Ambient.room
                 if model.item?.kind == .photo {
-                    if let picture=model.image,let glow=Ambient.photoGlow(picture,stage:stage) {
+                    if let picture=model.image,let glow=Ambient.photoGlow(picture,stage:stage,look:place) {
                         Image(decorative:glow,scale:1).resizable().interpolation(.high)
                     }
                 } else if let videoGlow {
@@ -34,10 +34,12 @@ struct AmbientBackground:View {
         .background(GeometryReader { proxy in Color.clear.onAppear { stage=proxy.size }.onChange(of:proxy.size) { stage=$0 } })
         .clipped()
         .allowsHitTesting(false)
-        .task(id:Key(source:source,stage:stage)) { await follow() }
+        .task(id:Key(source:source,stage:stage,look:place)) { await follow() }
     }
     /// A new glow for a new video, and for a new stage size: the glow is drawn for the picture's place on it.
-    private struct Key:Equatable { let source:ObjectIdentifier?;let stage:CGSize }
+    private struct Key:Equatable { let source:ObjectIdentifier?;let stage:CGSize;let look:Look }
+    /// How the picture lies on the stage. The glow follows a turn, but not the brightness.
+    private var place:Look { Look(turns:model.look.turns,flip:model.look.flip) }
 
     private var source:ObjectIdentifier? { model.item?.kind == .video ? model.player.map(ObjectIdentifier.init):nil }
     private func show(_ picture:CGImage?,first:Bool=false) {
@@ -51,7 +53,7 @@ struct AmbientBackground:View {
     }
 
     private func follow() async {
-        let stage=stage
+        let stage=stage,look=place
         guard stage.width>0,stage.height>0 else { return }
         guard model.item?.kind == .video,let player=model.player,let item=player.currentItem else { return }
         // The glow reads its own small stills from the file. It never attaches anything to the playing item:
@@ -62,7 +64,7 @@ struct AmbientBackground:View {
             let shown=Ambient.Box(shown)
             return await Task.detached(priority:.utility) { () -> CGImage? in
                 guard let frame=try? await reader.value.image(at:time).image,
-                      let glow=Ambient.glow(CIImage(cgImage:frame),stage:stage) else { return nil }
+                      let glow=Ambient.glow(look.apply(to:CIImage(cgImage:frame)),stage:stage) else { return nil }
                 if let old=shown.value,Ambient.nearlySame(old,glow) { return nil }
                 return glow
             }.value
@@ -120,19 +122,19 @@ enum Ambient {
 
     /// Photo glows already drawn, by picture and stage size. Narplayer draws them in the background
     /// when it decodes a photo, so a new photo shows with its glow at once.
-    private final class PhotoGlow { let stage:CGSize;let image:CGImage;init(stage:CGSize,image:CGImage) { self.stage=stage;self.image=image } }
+    private final class PhotoGlow { let stage:CGSize;let look:Look;let image:CGImage;init(stage:CGSize,look:Look,image:CGImage) { self.stage=stage;self.look=look;self.image=image } }
     private static let lock=NSLock()
     nonisolated(unsafe) private static let photos=NSMapTable<NSImage,PhotoGlow>.weakToStrongObjects()
     private static func size(_ stage:CGSize)->CGSize { CGSize(width:stage.width.rounded(),height:stage.height.rounded()) }
 
     /// The glow of a photo on a stage of this size: from the cache, or drawn now.
-    nonisolated static func photoGlow(_ picture:NSImage,stage:CGSize)->CGImage? {
+    nonisolated static func photoGlow(_ picture:NSImage,stage:CGSize,look:Look=Look())->CGImage? {
         let stage=size(stage)
         guard stage.width>0,stage.height>0 else { return nil }
         lock.lock();let known=photos.object(forKey:picture);lock.unlock()
-        if let known,known.stage == stage { return known.image }
-        guard let image=picture.cgImage(forProposedRect:nil,context:nil,hints:nil),let glow=glow(CIImage(cgImage:image),stage:stage) else { return nil }
-        lock.lock();photos.setObject(PhotoGlow(stage:stage,image:glow),forKey:picture);lock.unlock()
+        if let known,known.stage == stage,known.look == look { return known.image }
+        guard let image=picture.cgImage(forProposedRect:nil,context:nil,hints:nil),let glow=glow(look.apply(to:CIImage(cgImage:image)),stage:stage) else { return nil }
+        lock.lock();photos.setObject(PhotoGlow(stage:stage,look:look,image:glow),forKey:picture);lock.unlock()
         return glow
     }
     /// A larger copy of the same photo (loaded after a zoom) keeps the glow of the copy before it.

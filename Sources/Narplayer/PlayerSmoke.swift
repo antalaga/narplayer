@@ -1,4 +1,5 @@
 import AppKit
+import MediaPlayer
 import NarplayerCore
 
 /// A self-test for the player: --player-smoke OUT FILE...
@@ -142,6 +143,47 @@ import NarplayerCore
                 }
                 model.resetZoom(animated:false);await sleep(0.3)
                 log.append("zoom \(kind.rawValue) → model \(String(format:"%.2f",modelScale)) layer \(String(format:"%.2f",layerScale)) pan-limited=\(inside) reset=\(model.zoom.scale == 1 && model.zoom.offset == .zero)")
+            }
+        }
+        // Adjust: a turn swaps the sides of the picture, a file keeps its look, and Reset clears it.
+        if let window=NSApp.windows.first(where:{ $0.isVisible && $0 is PlayerWindow }),let content=window.contentView {
+            func shot(_ name:String) {
+                if let picture=content.bitmapImageRepForCachingDisplay(in:content.bounds) {
+                    content.cacheDisplay(in:content.bounds,to:picture);try? picture.representation(using:.png,properties:[:])?.write(to:output.appendingPathExtension(name+".png"))
+                }
+            }
+            for kind in [PlayItem.Kind.photo,.video] {
+                guard let index=model.navigator.items.firstIndex(where:{ $0.kind == kind }) else { continue }
+                model.jump(to:index);_=await state()
+                model.adjustShown=true;model.rotate(clockwise:true);model.look.brightness=0.5;await sleep(0.4)
+                shot("adjust-\(kind.rawValue)")
+                let filters=views(content).first { $0 is AnimatedImageView.Container || $0 is VideoLayerView.LayerView }?.contentFilters.count ?? -1
+                let turned=model.look.turns
+                model.next();_=await state();let other=model.look == Look()
+                model.jump(to:index);_=await state();let kept=model.look.turns == turned && model.look.brightness == 0.5
+                model.look.flip=true;model.rotate(clockwise:true);let mirrored=model.look.turns == 0
+                model.look=Look();model.adjustShown=false;await sleep(0.3)
+                log.append("adjust \(kind.rawValue) → turns=\(turned) filters=\(filters) next-is-plain=\(other) kept=\(kept) mirrored-turn=\(mirrored) reset=\(model.look(for:model.navigator.items[index].url) == Look())")
+            }
+            // The swipe: the picture follows the fingers; a short pull goes back and a long one turns the page.
+            model.jump(to:0);_=await state()
+            for _ in 0..<5 { model.slideMove(by:-12);await sleep(0.02) }
+            let follows=model.slide.offset
+            model.slideEnd(velocity:0);await sleep(0.5)
+            let back=model.navigator.current == 0 && model.slide.offset == 0
+            for _ in 0..<20 { model.slideMove(by:-20);await sleep(0.02) }
+            await sleep(0.3);shot("swipe")
+            model.slideEnd(velocity:-400);await sleep(0.5)
+            let turned=model.navigator.current == 1 && model.slide.offset == 0 && model.slide.after == nil
+            for _ in 0..<3 { model.slideMove(by:20);model.slideEnd(velocity:900);model.slideMove(by:-20);model.slideEnd(velocity:-900) }
+            await sleep(0.5)
+            log.append("swipe  follows=\(Int(follows)) short-goes-back=\(back) long-turns=\(turned) quick-swipes-land=\(model.navigator.current == 1)")
+            if let index=model.navigator.items.firstIndex(where:{ $0.kind == .audio }) {
+                model.jump(to:index);_=await state()
+                let center=MPNowPlayingInfoCenter.default(),title=center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String
+                let playing=center.playbackState == .playing
+                if let photo=model.navigator.items.firstIndex(where:{ $0.kind == .photo }) { model.jump(to:photo);await sleep(0.4) }
+                log.append("media  title=\(title ?? "-") playing=\(playing) cleared-for-photo=\(center.nowPlayingInfo == nil)")
             }
         }
         // Menu keys: ⌘↓ ⌘↑ change the volume, ⌃⌘S shows the list, ⌘F puts the cursor in the search field,

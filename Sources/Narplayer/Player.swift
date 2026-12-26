@@ -4,6 +4,7 @@ import AVFoundation
 import ImageIO
 import QuickLookThumbnailing
 import NarplayerCore
+import Combine
 import UniformTypeIdentifiers
 
 /// Carries a decoded picture from the background task to the main actor. The image is made in the
@@ -47,6 +48,16 @@ private final class CachedPicture {
     @Published var palette=SongPalette(rawValue:UserDefaults.standard.string(forKey:SongPalette.key) ?? "") ?? .dawn
     /// Zoom and pan of the photo or video. A new item starts unzoomed.
     @Published var zoom=ZoomTransform()
+    /// Turned, mirrored or brighter, as chosen in Adjust. Each file keeps its look while the window is open.
+    @Published var look=Look() { didSet { if look != oldValue,let url=item?.url { looks[url]=look == Look() ? nil:look } } }
+    private var looks:[URL:Look]=[:]
+    func look(for url:URL)->Look { looks[url] ?? Look() }
+    func rotate(clockwise:Bool) { guard canZoom else { return };look.rotate(clockwise:clockwise) }
+    /// The Adjust panel, at the top of the window.
+    @Published var adjustShown=false
+    /// The picture under a sideways swipe, and a photo that came in with it (it must not fade in again).
+    let slide=StageSlide()
+    private(set) var landed:NSImage?
     /// The stage's size and its frame in the window (top-left origin), for zooming at the pointer.
     var stageFrame=CGRect.zero
     /// The window's size when it opens. The first photo is decoded for it before the stage is laid out.
@@ -129,12 +140,27 @@ private final class CachedPicture {
         muted=defaults.bool(forKey:"playerMuted")
         if let start { navigator.jump(to:start) }
         refreshListed()
+        watchNowPlaying()
         // The Settings window changes shuffle, the end of the list, the song view and colours; open players follow.
         settingsWatch=NotificationCenter.default.addObserver(forName:UserDefaults.didChangeNotification,object:nil,queue:.main) { [weak self] _ in
             MainActor.assumeIsolated { self?.followSettings() }
         }
     }
     private var settingsWatch:NSObjectProtocol?
+    private var nowPlayingWatch:AnyCancellable?
+    /// Control Center and the media keys follow what plays. Changes that come together are sent once.
+    private func watchNowPlaying() {
+        nowPlayingWatch=Publishers.MergeMany(
+            clock.$playing.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            $duration.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            $title.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            $artist.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            $artwork.map { _ in () }.eraseToAnyPublisher(),
+            $player.map { _ in () }.eraseToAnyPublisher()
+        ).debounce(for:.milliseconds(60),scheduler:DispatchQueue.main).sink { [weak self] in
+            MainActor.assumeIsolated { if let self,!self.closed { NowPlaying.shared.update(self) } }
+        }
+    }
     private func followSettings() {
         let defaults=UserDefaults.standard
         if PlayerSettings.repeats != navigator.repeats { navigator.repeats=PlayerSettings.repeats }
@@ -243,6 +269,29 @@ private final class CachedPicture {
         if before == nil { load() }
         readInfo()
     }
+    /// The picture that came in beside the last one takes its place (see StageSlide).
+    func land(_ page:StageSlide.Page,forward:Bool) {
+        // The list changed while the picture moved: take a normal step.
+        guard page.navigator.items == navigator.items,page.navigator.filter == navigator.filter else { if forward { next() } else { previous() };return }
+        // A photo that is not ready yet must not show the last photo in its place.
+        image=page.item.kind == .photo ? page.image:nil
+        if page.item.kind == .video,let still=page.image { poster=(page.item.url,still) }
+        step { $0=page.navigator;return true } wrapped:{ forward ? $0<$1:$0>$1 }
+        landed=image
+    }
+    /// The picture of an item beside the current one: ready now, or being made.
+    func slidePicture(_ item:PlayItem)->(image:NSImage?,work:Task<PictureBox,Never>?) {
+        switch item.kind {
+        case .photo:
+            let maxPixel=Self.pictureBasePixel(stage:stageFrame)
+            if let known=cachedPicture(item.url,maxPixel:maxPixel) { return (known,nil) }
+            return (nil,decodePicture(item.url,maxPixel:maxPixel,priority:.userInitiated))
+        case .video:
+            let url=item.url,longest=CGFloat(Self.pictureBasePixel(stage:stageFrame))
+            return (nil,Task.detached(priority:.userInitiated) { PictureBox(image:await Opening.firstFrame(AVURLAsset(url:url),longest:longest).map { NSImage(cgImage:$0,size:.zero) }) })
+        case .audio: return (nil,nil)
+        }
+    }
     /// Files dropped on the picture: they join the list and the first one shows at once.
     func play(_ urls:[URL]) { Task { await playAsync(urls) } }
     func playAsync(_ urls:[URL]) async {
@@ -328,7 +377,7 @@ private final class CachedPicture {
         infoPriority.removeAll()
     }
     /// The window is going away. Stop the player and refuse any scan that is still running.
-    func close() { closed=true;stop();stopIndexing() }
+    func close() { closed=true;stop();stopIndexing();NowPlaying.shared.release(self) }
     /// A row just appeared. Read its details before the rest of the list.
     func requestInfo(for index:Int) {
         guard navigator.items.indices.contains(index) else { return }
@@ -398,6 +447,7 @@ private final class CachedPicture {
             Task { @MainActor in
                 guard let self,let player,self.player === player,self.pendingSeek?.id == id else { return }
                 self.pendingSeek=nil
+                NowPlaying.shared.update(self)
             }
         }
     }
@@ -473,7 +523,7 @@ private final class CachedPicture {
         guard let item else { return }
         let cancel=CancellationToken();token=cancel
         title=item.url.deletingPathExtension().lastPathComponent;artist="";artwork=nil;failure=nil;duration=0;clock.time=0;clock.playing=false;peaks=[];rhythm=Rhythm();preparing=false
-        zoom=ZoomTransform()
+        zoom=ZoomTransform();look=look(for:item.url)
         switch item.kind {
         case .photo:
             let url=item.url
@@ -520,7 +570,7 @@ private final class CachedPicture {
                     // As chosen in Settings: the next item, the same one again, or stop here.
                     switch PlayerSettings.end(for:kind) {
                     case .next: self.next()
-                    case .again: player.seek(to:.zero);player.play()
+                    case .again: self.seek(0);player.play()
                     case .stop: break
                     }
                 }
@@ -571,6 +621,7 @@ private final class CachedPicture {
         }
     }
     func stop() {
+        slide.reset();landed=nil
         pendingSeek=nil;lastJump = .distantPast
         token.cancel()
         generation=UUID()
@@ -760,6 +811,7 @@ struct MediaPlayerView:View {
     var openList=false
     @State private var pointerInList=false
     @State private var pointerInSettings=false
+    @State private var pointerInAdjust=false
     @FocusState private var searchFocused:Bool
     var body:some View {
         ZStack {
@@ -770,7 +822,14 @@ struct MediaPlayerView:View {
                 if model.fullScreen,model.item?.kind == .photo || model.item?.kind == .video {
                     FullScreenBackground(model:model)
                 }
-                content.contentShape(Rectangle())
+                SlidingStage(slide:model.slide,width:{ model.stageFrame.width }) { content }
+                    // The picture can be dragged to Finder, Mail or Messages. A zoomed picture moves instead.
+                    .overlay {
+                        if let item=model.item,model.zoom.scale <= 1 {
+                            Color.clear.contentShape(Rectangle()).onDrag { NSItemProvider(object:item.url as NSURL) } preview:{ PlaylistThumbnail(url:item.url,kind:item.kind).frame(width:132,height:96).clipShape(RoundedRectangle(cornerRadius:10)) }
+                        }
+                    }
+                    .contentShape(Rectangle())
                     .background(GeometryReader { proxy in Color.clear.onAppear { model.stageFrame=proxy.frame(in:.global) }.onChange(of:proxy.frame(in:.global)) { model.stageFrame=$0 } })
                     .onTapGesture(count: 2) {
                         if !dismissSidePanels() { NSApp.keyWindow?.toggleFullScreen(nil) }
@@ -805,7 +864,10 @@ struct MediaPlayerView:View {
             }.frame(minWidth:0,maxWidth:.infinity).clipped()
             // Files dropped on the picture show at once and join the list.
             .onDrop(of:[UTType.fileURL],isTargeted:$stageDropTarget) { providers in
-                Self.fileURLs(providers) { urls in model.play(urls) };return true
+                Self.fileURLs(providers) { urls in
+                    // The picture on screen, dropped back on itself, changes nothing.
+                    if urls.map(\.standardizedFileURL) != [model.item?.url.standardizedFileURL].compactMap({ $0 }) { model.play(urls) }
+                };return true
             }
             .overlay { if stageDropTarget { RoundedRectangle(cornerRadius:14,style:.continuous).strokeBorder(.tint,lineWidth:3).padding(8).allowsHitTesting(false) } }
             .overlay(alignment: .top) {
@@ -835,11 +897,17 @@ struct MediaPlayerView:View {
             }
             // The playlist and Settings float over the picture like curtains: they slide in from their side and
             // cover it, and nothing under them moves. They end above the control bar, so the bar stays in sight.
-            HStack(alignment:.top,spacing:0) {
+            HStack(alignment:.top,spacing:Self.panelGap) {
                 if model.listShown { playlist.modifier(SidePanelSurface()).frame(width:listWidth).transition(.move(edge:.leading)) }
                 Spacer(minLength:0)
+                if model.adjustShown {
+                    AdjustPanel(model:model).modifier(SidePanelSurface()).frame(maxWidth:Self.adjustWidest).onHover { pointerInAdjust=$0 }
+                        .transition(.move(edge:.top).combined(with:.opacity))
+                    Spacer(minLength:0)
+                }
                 if model.settingsShown { settingsPanel.modifier(SidePanelSurface()).frame(width:Self.settingsWidth).transition(.move(edge:.trailing)) }
             }
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
             .padding(.horizontal,Self.panelGap).padding(.top,Self.panelGap).padding(.bottom,Self.panelBottom)
             VStack { Spacer();controls.opacity(controlsShown ? 1:0).allowsHitTesting(controlsShown).animation(.easeOut(duration:0.18),value:controlsShown) }
         }
@@ -850,12 +918,22 @@ struct MediaPlayerView:View {
         })
         .animation(.easeOut(duration:0.18),value:model.listShown)
         .animation(.easeOut(duration:0.18),value:model.settingsShown)
+        .animation(.easeOut(duration:0.18),value:model.adjustShown)
         .background(PlayerKeys(onKey:{ handle($0) },onZoomEvent:{ event,anchor in zoomEvent(event,anchor:anchor) },onScroll:{ step in
-            guard !pointerInList,!pointerInSettings else { return false }
+            guard !pointerInPanel else { return false }
             if step>0 { model.next() } else { model.previous() };return true
+        },onSwipe:{ swipe in
+            switch swipe {
+            case .move(let dx):
+                guard !pointerInPanel || model.slide.active,!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return false }
+                model.slideMove(by:dx);return true
+            case .end(let velocity):
+                guard model.slide.active else { return false }
+                model.slideEnd(velocity:velocity);return true
+            }
         },onVolume:{ amount in
             // Up and down change the volume of a video or a song. A photo has no sound, so nothing happens.
-            guard !pointerInList,!pointerInSettings,model.item.map({ $0.kind != .photo }) == true else { return false }
+            guard !pointerInPanel,model.item.map({ $0.kind != .photo }) == true else { return false }
             model.changeVolume(by:amount);return true
         }))
         // Minimize keeps the player going; only closing the window stops it (see PlayerWindows).
@@ -864,9 +942,15 @@ struct MediaPlayerView:View {
         .onChange(of:model.item?.kind) { kind in if kind == .photo { volumeShown=false } }
         // A closed list must not leave the pointer marked inside it, or swipes and the scroll wheel stop working.
         .onChange(of:model.listShown) { shown in
-            if shown { makeRoom(keepList:true) } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
+            if shown { makeRoom(keepList:true);if !adjustFits { model.adjustShown=false } } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
         }
-        .onChange(of:model.settingsShown) { shown in if shown { makeRoom(keepList:false) } else { pointerInSettings=false } }
+        .onChange(of:model.settingsShown) { shown in if shown { makeRoom(keepList:false);if !adjustFits { model.adjustShown=false } } else { pointerInSettings=false } }
+        // When the panels do not all fit, the one opened last stays.
+        .onChange(of:model.adjustShown) { shown in
+            guard shown else { pointerInAdjust=false;return }
+            if !adjustFits { model.settingsShown=false }
+            if !adjustFits { model.listShown=false }
+        }
         // ⌘F: the list opens first, then the search field takes the cursor.
         .onChange(of:model.searchRequest) { _ in
             model.listShown=true
@@ -876,10 +960,10 @@ struct MediaPlayerView:View {
     @ViewBuilder var content:some View {
         switch model.item?.kind {
         case .photo?:
-            if let image=model.image { AnimatedImageView(image:image,zoom:model.zoom) } else { Color.clear }
+            if let image=model.image { AnimatedImageView(image:image,zoom:model.zoom,look:model.look,landed:model.landed === image) } else { Color.clear }
         case .video?:
             if let player=model.player {
-                VideoLayerView(player:player,onTime:{ model.updateTime($0,from:player) },onPlayback:{ if model.player === player { model.clock.playing=$0 } },zoom:model.zoom,poster:model.poster?.url == model.item?.url ? model.poster?.image:nil).id(ObjectIdentifier(player))
+                VideoLayerView(player:player,onTime:{ model.updateTime($0,from:player) },onPlayback:{ if model.player === player { model.clock.playing=$0 } },zoom:model.zoom,look:model.look,poster:model.poster?.url == model.item?.url ? model.poster?.image:nil).id(ObjectIdentifier(player))
             } else { Color.clear }
         case .audio?:
             ZStack {
@@ -892,8 +976,8 @@ struct MediaPlayerView:View {
         }
     }
     var controls:some View {
-        // The main row is the same for every file, so each button is always in one place: the list, the arrows
-        // with the counter, full screen and Settings. Playing has its own row above it, only for videos and
+        // The main row is the same for every file, so each button is always in one place: the list, Adjust,
+        // the arrows with the counter, full screen and Settings. Playing has its own row above it, only for videos and
         // songs: play, the time and the volume. The bar sits on the bottom edge, so the main row never moves.
         let isPhoto=model.item?.kind == .photo
         let isAudio=model.item?.kind == .audio
@@ -910,8 +994,12 @@ struct MediaPlayerView:View {
                 }.buttonStyle(PlayerButtonStyle())
             }
             HStack(spacing:0) {
-                toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
-                    .frame(maxWidth:.infinity,alignment:.leading)
+                HStack(spacing:6) {
+                    toggle("list.bullet",on:model.listShown,help:"Playlist") { model.listShown.toggle() }
+                    // A song has no picture to adjust: the button keeps its place, greyed out.
+                    toggle("slider.horizontal.3",on:model.adjustShown,help:"Adjust: rotate, brightness (A)") { model.adjustShown.toggle() }
+                        .disabled(!model.canZoom && !model.adjustShown)
+                }.frame(maxWidth:.infinity,alignment:.leading)
                 HStack(spacing:10) {
                     stepButton(forward:false)
                     Text(verbatim:model.counter).font(.system(size:13,weight:.semibold).monospacedDigit()).foregroundStyle(labelColor.opacity(0.85))
@@ -947,6 +1035,11 @@ struct MediaPlayerView:View {
             Button("Show in Finder") { window?.showInFinder(nil) }
             Button("Metadata") { window?.showInfo(nil) }
             Divider()
+            if model.canZoom {
+                Button("Rotate Right") { model.rotate(clockwise:true) }
+                Button("Adjust…") { model.adjustShown=true }
+                Divider()
+            }
             Button(model.listShown ? "Hide Playlist":"Show Playlist") { model.listShown.toggle() }
             Button(model.fullScreen ? "Leave Full Screen":"Enter Full Screen") { window?.toggleFullScreen(nil) }
             Divider()
@@ -1026,6 +1119,13 @@ struct MediaPlayerView:View {
             .help("Drag to resize the list")
     }
     static let narrowest:CGFloat=220,widest:CGFloat=560,settingsWidth:CGFloat=340
+    static let adjustNarrowest:CGFloat=470,adjustWidest:CGFloat=600
+    private var pointerInPanel:Bool { pointerInList || pointerInSettings || pointerInAdjust }
+    /// Adjust sits between the playlist and Settings.
+    private var adjustFits:Bool {
+        guard model.adjustShown,windowWidth>0 else { return true }
+        return windowWidth-2*Self.panelGap-(model.listShown ? listWidth+2*Self.panelGap:0)-(model.settingsShown ? Self.settingsWidth+2*Self.panelGap:0) >= Self.adjustNarrowest
+    }
     /// The space between a floating panel and the window's edge, and the room kept free under a panel for the bar.
     static let panelGap:CGFloat=10,panelBottom:CGFloat=104
     /// The picture stays in sight between the two panels: this much at least.
@@ -1033,7 +1133,7 @@ struct MediaPlayerView:View {
     /// Keeps the list from taking so much width that it would reach Settings or cover the whole picture.
     func clampListWidth() {
         guard windowWidth>0 else { return }
-        let limit=min(Self.widest,max(Self.narrowest,windowWidth-2*Self.panelGap-Self.minimumStageWidth-(model.settingsShown ? Self.settingsWidth:0)))
+        let limit=min(Self.widest,max(Self.narrowest,windowWidth-2*Self.panelGap-(model.adjustShown ? Self.adjustNarrowest+2*Self.panelGap:Self.minimumStageWidth)-(model.settingsShown ? Self.settingsWidth:0)))
         let next=min(limit,max(Self.narrowest,listWidth))
         if next != listWidth { listWidth=next }
     }
@@ -1046,9 +1146,10 @@ struct MediaPlayerView:View {
     }
 
     private func dismissSidePanels() -> Bool {
-        guard model.listShown || model.settingsShown else { return false }
+        guard model.listShown || model.settingsShown || model.adjustShown else { return false }
         model.listShown = false
         model.settingsShown = false
+        model.adjustShown = false
         return true
     }
 
@@ -1151,7 +1252,7 @@ struct MediaPlayerView:View {
     }
     /// Pinch, ⌘ or ⌥ + scroll: zoom at the pointer. Scrolling a zoomed picture moves it.
     func zoomEvent(_ event:NSEvent,anchor:CGPoint)->Bool {
-        guard model.canZoom,!pointerInList else { return false }
+        guard model.canZoom,!pointerInPanel else { return false }
         switch event.type {
         case .magnify:
             model.zoom(by:1+event.magnification,at:anchor,animated:false);return true
@@ -1180,13 +1281,20 @@ struct MediaPlayerView:View {
         case .forward: model.jump(forward:true)
         case .back: model.jump(forward:false)
         case .fullScreen: NSApp.keyWindow?.toggleFullScreen(nil)
+        case .adjust:
+            guard model.canZoom || model.adjustShown else { return false }
+            model.adjustShown.toggle()
+        case .rotateRight,.rotateLeft:
+            guard model.canZoom else { return false }
+            model.rotate(clockwise:key == .rotateRight)
         case .colours:
             guard model.item?.kind == .audio else { return false }
             model.nextColours()
         case .close:
-            // Esc steps back one level and never closes the player: full screen, then the volume, Settings, then the list.
+            // Esc steps back one level and never closes the player: full screen, then the volume, Adjust, Settings, then the list.
             if let window=NSApp.keyWindow,window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
             else if volumeShown { volumeShown=false }
+            else if model.adjustShown { model.adjustShown=false }
             else if model.settingsShown { model.settingsShown=false }
             else if model.listShown { model.listShown=false }
             else { return false }
@@ -1281,30 +1389,54 @@ struct DelayedSpinner:View {
 struct AnimatedImageView:NSViewRepresentable {
     let image:NSImage
     var zoom=ZoomTransform()
+    var look=Look()
+    /// The photo came in with a swipe and is already on screen, so it does not fade in.
+    var landed=false
     /// The image view sits in a container whose layer does the zoom, so a GIF keeps moving while zoomed.
     final class Container:NSView {
         let imageView=NSImageView()
-        var zoom=ZoomTransform() { didSet { if oldValue != zoom { zoom.apply(to:layer,bounds:bounds) } } }
+        var zoom=ZoomTransform() { didSet { if oldValue != zoom { zoom.apply(to:layer,bounds:bounds,flip:look.flip) } } }
+        var look=Look() {
+            didSet {
+                guard oldValue != look else { return }
+                let filters=look.filters
+                if !filters.isEmpty { layerUsesCoreImageFilters=true }
+                contentFilters=filters
+                if oldValue.turns != look.turns { needsLayout=true }
+                if oldValue.flip != look.flip { applyZoom() }
+            }
+        }
+        /// A sideways photo gets a frame with the sides swapped, so it fits the window after the turn.
+        private func place() {
+            let size=look.sideways ? CGSize(width:bounds.height,height:bounds.width):bounds.size
+            imageView.frameCenterRotation=0
+            imageView.frame=CGRect(x:bounds.midX-size.width/2,y:bounds.midY-size.height/2,width:size.width,height:size.height)
+            imageView.frameCenterRotation = -CGFloat(look.turns)*90
+        }
+        private func applyZoom() { var still=zoom;still.animated=false;still.apply(to:layer,bounds:bounds,flip:look.flip) }
         override init(frame:NSRect) {
             super.init(frame:frame);wantsLayer=true;layer?.masksToBounds=true
-            imageView.wantsLayer=true;imageView.imageScaling = .scaleProportionallyUpOrDown;imageView.animates=true;imageView.autoresizingMask=[.width,.height];imageView.frame=bounds
+            imageView.wantsLayer=true;imageView.imageScaling = .scaleProportionallyUpOrDown;imageView.animates=true;imageView.frame=bounds
             addSubview(imageView)
         }
         required init?(coder:NSCoder) { fatalError() }
-        override func layout() { super.layout();var still=zoom;still.animated=false;still.apply(to:layer,bounds:bounds) }
+        override func layout() { super.layout();place();applyZoom() }
         override func hitTest(_ point:NSPoint)->NSView? { nil }
     }
     func makeNSView(context:Context)->Container {
         let view=Container();view.setContentCompressionResistancePriority(.defaultLow,for:.horizontal);view.setContentCompressionResistancePriority(.defaultLow,for:.vertical)
-        view.imageView.image=image;OpenTiming.mark("picture");return view
+        view.imageView.image=image;view.look=look;OpenTiming.mark("picture");return view
     }
     func updateNSView(_ view:Container,context:Context) {
         if view.imageView.image !== image {
             // A short cross-fade. The pixels are the same; only the change between photos is softer.
-            let fade=CATransition();fade.type = .fade;fade.duration=0.16;fade.timingFunction=CAMediaTimingFunction(name:.easeOut)
-            view.imageView.layer?.add(fade,forKey:"fade")
+            if !landed {
+                let fade=CATransition();fade.type = .fade;fade.duration=0.16;fade.timingFunction=CAMediaTimingFunction(name:.easeOut)
+                view.imageView.layer?.add(fade,forKey:"fade")
+            }
             view.imageView.image=image
         }
+        view.look=look
         view.zoom=zoom
     }
 }
@@ -1321,16 +1453,16 @@ struct ZoomTransform:Equatable {
         offset=CGSize(width:min(x,max(-x,offset.width)),height:min(y,max(-y,offset.height)))
         if scale <= 1.0001 { scale=1;offset = .zero }
     }
-    func matrix(bounds:CGRect,anchorPoint:CGPoint,flipped:Bool)->CATransform3D {
+    func matrix(bounds:CGRect,anchorPoint:CGPoint,flipped:Bool,mirror:Bool=false)->CATransform3D {
         let a=CGPoint(x:anchorPoint.x*bounds.width,y:anchorPoint.y*bounds.height)
         let d=CGPoint(x:bounds.midX-a.x,y:bounds.midY-a.y)
         var m=CATransform3DMakeTranslation(d.x+offset.width,d.y+(flipped ? offset.height:-offset.height),0)
-        m=CATransform3DScale(m,scale,scale,1);return CATransform3DTranslate(m,-d.x,-d.y,0)
+        m=CATransform3DScale(m,mirror ? -scale:scale,scale,1);return CATransform3DTranslate(m,-d.x,-d.y,0)
     }
     /// A view's own layer ignores implicit animation, so a glide is an explicit animation.
-    func apply(to layer:CALayer?,bounds:CGRect) {
+    func apply(to layer:CALayer?,bounds:CGRect,flip:Bool=false) {
         guard let layer else { return }
-        let target=matrix(bounds:bounds,anchorPoint:layer.anchorPoint,flipped:layer.isGeometryFlipped)
+        let target=matrix(bounds:bounds,anchorPoint:layer.anchorPoint,flipped:layer.isGeometryFlipped,mirror:flip)
         CATransaction.begin();CATransaction.setDisableActions(true)
         if animated {
             let glide=CABasicAnimation(keyPath:"sublayerTransform")
@@ -1347,12 +1479,16 @@ struct ZoomTransform:Equatable {
 /// On a trackpad, a two-finger swipe to the left shows the next item and to the right the previous one.
 /// Space: play or pause. ↑ ↓: jump forward or back. F: full screen. Esc: leave full screen or close.
 struct PlayerKeys:NSViewRepresentable {
-    enum Key { case next,previous,play,forward,back,fullScreen,close,zoomIn,zoomOut,zoomReset,colours }
+    enum Key { case next,previous,play,forward,back,fullScreen,close,zoomIn,zoomOut,zoomReset,colours,adjust,rotateRight,rotateLeft }
+    /// A sideways two-finger swipe: the fingers' movement, then their speed (points a second) when they leave.
+    enum Swipe { case move(CGFloat),end(CGFloat) }
     let onKey:(Key)->Bool
     /// Pinch and scroll events for zooming, with the pointer in window points (top-left origin).
     var onZoomEvent:(NSEvent,CGPoint)->Bool = { _,_ in false }
     /// Next (1) or previous (-1): a sideways swipe on a trackpad, or a sideways mouse wheel.
     var onScroll:(Int)->Bool = { _ in false }
+    /// Follows the fingers. When it returns false, the swipe counts as one step (see onScroll).
+    var onSwipe:(Swipe)->Bool = { _ in false }
     /// A change of volume from up and down scrolling.
     var onVolume:(Float)->Bool = { _ in false }
     final class KeyView:NSView {
@@ -1360,6 +1496,8 @@ struct PlayerKeys:NSViewRepresentable {
         var onZoomEvent:((NSEvent,CGPoint)->Bool)?
         var onScroll:((Int)->Bool)?
         var onVolume:((Float)->Bool)?
+        var onSwipe:((Swipe)->Bool)?
+        private var swipeSpeed=0.0,swipeTime=0.0
         private func anchor(_ event:NSEvent,in window:NSWindow)->CGPoint {
             let height=window.contentView?.bounds.height ?? 0
             return CGPoint(x:event.locationInWindow.x,y:height-event.locationInWindow.y)
@@ -1402,6 +1540,8 @@ struct PlayerKeys:NSViewRepresentable {
                 case 49: key = .play
                 case 3: key = .fullScreen
                 case 8: key = .colours
+                case 0: key = .adjust
+                case 15: key = event.modifierFlags.contains(.shift) ? .rotateLeft:.rotateRight
                 case 53: key = .close
                 default: key=nil
                 }
@@ -1409,7 +1549,7 @@ struct PlayerKeys:NSViewRepresentable {
                 // A held key must not toggle play or full screen again, or load every item in a second.
                 if event.isARepeat {
                     switch key {
-                    case .next,.previous,.play,.fullScreen,.close: return nil
+                    case .next,.previous,.play,.fullScreen,.close,.adjust,.rotateRight,.rotateLeft: return nil
                     default: break
                     }
                 }
@@ -1426,13 +1566,22 @@ struct PlayerKeys:NSViewRepresentable {
                 let precise=event.hasPreciseScrollingDeltas,momentum = !event.momentumPhase.isEmpty
                 if precise {
                     // A trackpad: each touch starts a new swipe, which goes sideways or up and down.
-                    if event.phase.contains(.began) || event.phase.contains(.mayBegin) { self.swipe.begin() }
+                    if event.phase.contains(.began) || event.phase.contains(.mayBegin) { self.swipe.begin();self.swipeSpeed=0;self.swipeTime=event.timestamp }
                     if self.swipe.axis == .horizontal && momentum { return event }
                     if !momentum && !event.phase.isEmpty {
                         // The fingers' own direction: with natural scrolling the delta follows the fingers.
                         let dx=Double(event.scrollingDeltaX),fingerDX=event.isDirectionInvertedFromDevice ? dx:-dx
                         let side=self.swipe.step(fingerDX:fingerDX,dy:Double(event.scrollingDeltaY))
                         if self.swipe.axis == .horizontal {
+                            let elapsed=event.timestamp-self.swipeTime
+                            if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+                                // Fingers that rested before they left have no speed.
+                                let speed=event.phase.contains(.cancelled) || elapsed>0.08 ? 0:self.swipeSpeed
+                                if self.onSwipe?(.end(CGFloat(speed))) == true { return nil }
+                            } else if self.onSwipe?(.move(CGFloat(fingerDX))) == true {
+                                if elapsed>0 { self.swipeSpeed=self.swipeSpeed*0.4+fingerDX/elapsed*0.6;self.swipeTime=event.timestamp }
+                                return nil
+                            }
                             guard side != 0 else { return event }
                             return self.onScroll?(side) == true ? nil:event
                         }
@@ -1460,8 +1609,8 @@ struct PlayerKeys:NSViewRepresentable {
         }
         deinit { monitors.forEach(NSEvent.removeMonitor) }
     }
-    func makeNSView(context:Context)->KeyView { let view=KeyView();view.onKey=onKey;view.onZoomEvent=onZoomEvent;view.onScroll=onScroll;view.onVolume=onVolume;return view }
-    func updateNSView(_ view:KeyView,context:Context) { view.onKey=onKey;view.onZoomEvent=onZoomEvent;view.onScroll=onScroll;view.onVolume=onVolume }
+    func makeNSView(context:Context)->KeyView { let view=KeyView();view.onKey=onKey;view.onZoomEvent=onZoomEvent;view.onScroll=onScroll;view.onVolume=onVolume;view.onSwipe=onSwipe;return view }
+    func updateNSView(_ view:KeyView,context:Context) { view.onKey=onKey;view.onZoomEvent=onZoomEvent;view.onScroll=onScroll;view.onVolume=onVolume;view.onSwipe=onSwipe }
 }
 
 /// The details of one playlist file.

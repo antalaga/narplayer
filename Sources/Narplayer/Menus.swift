@@ -72,6 +72,10 @@ import AppKit
         menu.addItem(item("Zoom Out",#selector(PlayerWindow.zoomOutPicture(_:)),"-"))
         menu.addItem(item("Actual Size",#selector(PlayerWindow.wholePicture(_:)),"0"))
         menu.addItem(.separator())
+        menu.addItem(item("Rotate Left",#selector(PlayerWindow.rotateLeft(_:)),"l"))
+        menu.addItem(item("Rotate Right",#selector(PlayerWindow.rotateRight(_:)),"r"))
+        menu.addItem(item("Show Adjust",#selector(PlayerWindow.toggleAdjust(_:))))
+        menu.addItem(.separator())
         // The colour mood of the song views. C also moves to the next one.
         let colours=NSMenuItem(title:"Song Colours",action:nil,keyEquivalent:""),list=NSMenu(title:"Song Colours")
         for mood in SongColours.allCases {
