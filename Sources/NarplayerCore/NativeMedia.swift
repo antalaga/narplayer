@@ -47,11 +47,7 @@ public enum NativeMedia {
         return type.isEmpty ? "macOS cannot play this file.":"macOS cannot play this \(type) file. Convert it to MP4 or M4A to play it here."
     }
 
-    /// Loudness over the whole sound, in `bins` steps from 0 to 1 (the peak of each step).
-    /// The sound is read as mono at a low sample rate: enough for a picture, and quick.
-    public static func waveformPeaks(_ url:URL,bins:Int,isCancelled:@Sendable ()->Bool={ false }) async throws -> [Float] {
-        try await waveform(url,bins:bins,isCancelled:isCancelled).peaks
-    }
+    /// Loudness over the whole sound, in `bins` steps from 0 to 1, read as mono at a low sample rate.
     /// The peak of each step, and its energy (root mean square). The energy follows the beat much
     /// better than the peak, which stays near the top in loud, compressed music.
     public static func waveform(_ url:URL,bins:Int,isCancelled:@Sendable ()->Bool={ false }) async throws -> (peaks:[Float],energy:[Float]) {

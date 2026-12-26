@@ -187,7 +187,7 @@ private final class CachedPicture {
         if let start { navigator.jump(to:start) }
         refreshListed()
         watchNowPlaying()
-        // The Settings window changes shuffle, the end of the list, the song view and colours; open players follow.
+        // Settings changes shuffle, the end of the list, the song view and colours; open players follow.
         settingsWatch=NotificationCenter.default.addObserver(forName:UserDefaults.didChangeNotification,object:nil,queue:.main) { [weak self] _ in
             MainActor.assumeIsolated { self?.followSettings() }
         }
@@ -842,8 +842,9 @@ struct MediaPlayerView:View {
     @State private var dragSoFar=CGSize.zero
     @State private var hideTask:Task<Void,Never>?
     /// The list is always closed when the player opens. Its width stays as it was left.
-    /// The list's width as it is on screen. It is saved for the small size, so it grows with the panel size.
-    @State private var listWidth=min(Self.widest,max(Self.narrowest,CGFloat(UserDefaults.standard.object(forKey:"playerListWidth") as? Double ?? 300)*PanelSize.current.scale))
+    /// The list opens as large as Settings. A drag changes it until the list closes.
+    @State private var listWidth=Self.settingsWidth
+    @State private var listHeight=Self.settingsHeight
     @AppStorage(PanelSize.key) private var size=PanelSize.medium
     private var u:CGFloat { size.scale }
     @State private var widthAtStart:CGFloat=0
@@ -862,9 +863,6 @@ struct MediaPlayerView:View {
     @State private var pointerInSettings=false
     @State private var pointerInAdjust=false
     @FocusState private var searchFocused:Bool
-    /// The height of the rows, saved for the small size. Nil: up to nine and a half rows.
-    @State private var listHeight=(UserDefaults.standard.object(forKey:"playerListHeight") as? Double).map { CGFloat($0) }
-    @State private var headerHeight:CGFloat=0
     @State private var windowHeight:CGFloat=0
     @State private var heightAtStart:CGFloat=0
     var body:some View {
@@ -957,9 +955,9 @@ struct MediaPlayerView:View {
             // The playlist and Settings float over the picture like curtains: they slide in from their side and
             // cover it, and nothing under them moves. They end above the control bar, so the bar stays in sight.
             HStack(alignment:.top,spacing:Self.panelGap) {
-                if model.listShown { playlist.modifier(PanelSurface()).frame(width:listWidth).transition(.move(edge:.leading)) }
+                if model.listShown { playlist.frame(maxHeight:listHeight,alignment:.top).modifier(PanelSurface()).frame(width:listWidth).transition(.move(edge:.leading)) }
                 Spacer(minLength:0)
-                if model.settingsShown { settingsPanel.modifier(PanelSurface()).frame(width:Self.settingsWidth).transition(.move(edge:.trailing)) }
+                if model.settingsShown { settingsPanel.frame(maxHeight:Self.settingsHeight,alignment:.top).modifier(PanelSurface()).frame(width:Self.settingsWidth).transition(.move(edge:.trailing)) }
             }
             // No minimum: panels that do not fit must not make the player wider than its window.
             .frame(minWidth:0,maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
@@ -1006,12 +1004,12 @@ struct MediaPlayerView:View {
         .onChange(of:model.item?.kind) { kind in if kind == .photo { volumeShown=false } }
         // A closed list must not leave the pointer marked inside it, or swipes and the scroll wheel stop working.
         .onChange(of:model.listShown) { shown in
-            if shown { makeRoom(keepList:true);if !adjustFits { model.adjustShown=false } } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
+            if shown { standardListSize();makeRoom(keepList:true);if !adjustFits { model.adjustShown=false } } else { pointerInList=false;dropTarget=false;model.stopIndexing() }
         }
         .onChange(of:model.settingsShown) { shown in if shown { makeRoom(keepList:false);if !adjustFits { model.adjustShown=false } } else { pointerInSettings=false } }
         // A new size is chosen in Settings, so Settings stays open when the others no longer fit.
-        .onChange(of:size) { new in
-            listWidth=CGFloat(UserDefaults.standard.object(forKey:"playerListWidth") as? Double ?? 300)*new.scale
+        .onChange(of:size) { _ in
+            standardListSize()
             makeRoom(keepList:false)
             if !adjustFits { model.adjustShown=false }
         }
@@ -1144,7 +1142,6 @@ struct MediaPlayerView:View {
     var playlist:some View {
         VStack(alignment:.leading,spacing:0) {
             listHeader.padding(.horizontal,10*u).padding(.vertical,10*u)
-                .background(GeometryReader { proxy in Color.clear.onAppear { headerHeight=proxy.size.height }.onChange(of:proxy.size.height) { headerHeight=$0 } })
             if model.listed.isEmpty {
                 Text("Nothing found").font(.system(size:12*u)).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.top,6).padding(.bottom,18)
             }
@@ -1156,8 +1153,6 @@ struct MediaPlayerView:View {
                         }
                     }.padding(.horizontal,8).padding(.bottom,8)
                 }
-                // As tall as its files, up to nine and a half (the half row shows that there are more) or up to the height chosen by dragging.
-                .frame(maxHeight:rowsHeight)
                 .contextMenu { Button("Add Files…") { chooseFiles() } }
                 .onAppear { if let current=model.navigator.current { proxy.scrollTo(current,anchor:.center) } }
                     .onChange(of:model.navigator.current) { current in if let current { withAnimation { proxy.scrollTo(current,anchor:.center) } } }
@@ -1176,33 +1171,23 @@ struct MediaPlayerView:View {
         .onAppear { model.readInfo() }
         .onChange(of:model.search) { text in if !text.isEmpty { model.readInfo() } }
     }
-    /// The height of all the rows, and of those that show.
-    private var allRowsHeight:CGFloat { CGFloat(model.listed.count)*(PlaylistRow.height+PlaylistRow.gap)+8 }
-    private var rowsHeight:CGFloat { min(allRowsHeight,listHeight.map { $0*u } ?? 9.5*(PlaylistRow.height+PlaylistRow.gap)+8) }
-    /// The room for rows between the top of the list and the control bar.
-    private var roomForRows:CGFloat { max(0,windowHeight-Self.panelGap-Self.panelBottom-headerHeight) }
     /// A thin strip on an edge or a corner of the list: drag it to change the width, the height or both.
-    /// The list is never taller than its files need.
+    /// It is not saved: the next time, the list opens at its standard size.
     func resizeHandle(wide:Bool,tall:Bool)->some View {
         Color.primary.opacity(0.001)
             .onHover { inside in if inside { Self.resizeCursor(wide:wide,tall:tall).push() } else { NSCursor.pop() } }
             .gesture(DragGesture(minimumDistance:1,coordinateSpace:.global)
                 .onChanged { drag in
-                    if !resizing { resizing=true;widthAtStart=listWidth;heightAtStart=min(rowsHeight,roomForRows) }
+                    // Down to the control bar.
+                    let room=max(Self.lowest,windowHeight-Self.panelGap-Self.panelBottom)
+                    if !resizing { resizing=true;widthAtStart=listWidth;heightAtStart=min(listHeight,room) }
                     if wide {
                         listWidth=min(Self.widest,max(Self.narrowest,widthAtStart+drag.translation.width))
                         clampListWidth()
                     }
-                    if tall {
-                        let least=2.5*(PlaylistRow.height+PlaylistRow.gap)
-                        listHeight=max(least,min(heightAtStart+drag.translation.height,min(allRowsHeight,roomForRows)))/u
-                    }
+                    if tall { listHeight=max(Self.lowest,min(room,heightAtStart+drag.translation.height)) }
                 }
-                .onEnded { _ in
-                    resizing=false
-                    if wide { UserDefaults.standard.set(Double(listWidth/u),forKey:"playerListWidth") }
-                    if tall,let listHeight { UserDefaults.standard.set(Double(listHeight),forKey:"playerListHeight") }
-                })
+                .onEnded { _ in resizing=false })
             .help("Drag to resize the list")
     }
     private static func resizeCursor(wide:Bool,tall:Bool)->NSCursor {
@@ -1213,6 +1198,10 @@ struct MediaPlayerView:View {
     }
     static var narrowest:CGFloat { 220*PanelSize.current.scale }
     static var widest:CGFloat { 560*PanelSize.current.scale }
+    static var lowest:CGFloat { 220*PanelSize.current.scale }
+    /// One height for all pages of Settings, so the panel does not jump: the title, 7 general rows, the page buttons
+    /// and the 4 rows of the longest page (see SettingsView).
+    static var settingsHeight:CGFloat { 474*PanelSize.current.scale }
     static var settingsWidth:CGFloat { 300*PanelSize.current.scale }
     static var adjustWidth:CGFloat { 300*PanelSize.current.scale }
     private var pointerInPanel:Bool { pointerInList || pointerInSettings || pointerInAdjust }
@@ -1232,6 +1221,7 @@ struct MediaPlayerView:View {
     static let panelGap:CGFloat=10,panelBottom:CGFloat=104
     /// The picture stays in sight between the two panels: this much at least.
     static let minimumStageWidth:CGFloat=120
+    private func standardListSize() { listWidth=Self.settingsWidth;listHeight=Self.settingsHeight }
     /// Keeps the list from taking so much width that it would reach Settings or cover the whole picture.
     func clampListWidth() {
         guard windowWidth>0 else { return }

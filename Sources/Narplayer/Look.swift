@@ -65,7 +65,7 @@ struct Look:Equatable {
         let picture=CIImage(cgImage:whole)
         let scale=min(1,640/max(picture.extent.width,picture.extent.height))
         let small=picture.applyingFilter("CILanczosScaleTransform",parameters:[kCIInputScaleKey:scale])
-        guard let image=CIContext().createCGImage(small,from:small.extent.integral) else { return nil }
+        guard let image=Colouring.context.createCGImage(small,from:small.extent.integral) else { return nil }
         let w=image.width,h=image.height
         var grey=[UInt8](repeating:0,count:w*h)
         let drawn=grey.withUnsafeMutableBytes { raw -> Bool in

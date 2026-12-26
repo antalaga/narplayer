@@ -26,7 +26,7 @@ final class NativeMediaTests:XCTestCase {
         try file.write(from:buffer)
         let problem=await NativeMedia.problem(url)
         XCTAssertNil(problem)
-        let peaks=try await NativeMedia.waveformPeaks(url,bins:20)
+        let peaks=try await NativeMedia.waveform(url,bins:20).peaks
         XCTAssertEqual(peaks.count,20)
         XCTAssertGreaterThan(peaks[2],0.7)
         XCTAssertLessThan(peaks[17],0.2)

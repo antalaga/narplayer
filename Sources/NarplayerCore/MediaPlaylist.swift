@@ -145,12 +145,6 @@ public enum MediaPlaylist {
         items.removeAll { $0.kind == .video && $0.url.pathExtension.lowercased() == "mov" && photos.contains($0.url.deletingPathExtension().path.lowercased()) }
         return items
     }
-    public static func containsMedia(_ urls:[URL])->Bool {
-        urls.contains { url in
-            if (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true { return true }
-            return PlayItem.Kind.detect(url) != nil
-        }
-    }
 }
 
 /// The arrows. In order, → goes to the next item and ← to the previous one. With Shuffle, → goes to a

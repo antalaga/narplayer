@@ -71,7 +71,7 @@ enum ItemEnd:String,CaseIterable {
     var name:String { switch self { case .next:return "Play next";case .again:return "Repeat";case .stop:return "Stop" } }
 }
 
-/// Narplayer's settings, kept in the user's defaults. The Settings window changes them; the players read them.
+/// Narplayer's settings, kept in the user's defaults. The Settings panel changes them; the players read them.
 enum PlayerSettings {
     static let photoBackgroundKey="photoBackground",photoGlassKey="photoGlass"
     static let videoBackgroundKey="videoBackground",videoEndKey="videoEnd",songEndKey="songEnd"
@@ -151,7 +151,7 @@ struct SettingsView:View {
                 Spacer()
                 HeaderButton(symbol:"xmark",help:"Close Settings",action:close)
             }.padding(.leading,16*u).padding(.trailing,10*u).padding(.vertical,10*u)
-            // Only as tall as its rows. It scrolls when the window is too low for them.
+            // It scrolls when the window is too low for the rows. The panel's height is MediaPlayerView.settingsHeight.
             ViewThatFits(in:.vertical) {
                 rows
                 ScrollView { rows }

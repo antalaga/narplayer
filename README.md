@@ -66,7 +66,7 @@ There is no network code, no account and no analytics. It cannot send anything.
 | R / ⇧R | Rotate right / left |
 | A | Adjust: rotate, straighten, auto, crop, save |
 | Drag the picture | Copy the file to Finder, Mail or Messages |
-| Esc | Leave full screen, close the volume or the list |
+| Esc | Leave full screen, close the volume, Adjust, Settings or the list |
 | ⌘↑ ⌘↓ | Volume up or down |
 | ⌥⌘↓ | Mute |
 | ⌘⌫ | Move the file to the Trash (⌘Z puts it back) |
