@@ -89,8 +89,8 @@ extension AudioVisual {
         glow(context, center, radius, ink.mist, 0.80)
 
         func polar(_ fraction: Double, _ distance: Double) -> CGPoint {
-            let angle = fraction * 2 * .pi - .pi / 2
-            return CGPoint(x: center.x + radius * distance * cos(angle), y: center.y + radius * distance * sin(angle))
+            let angle = CGFloat(fraction * 2 * Double.pi - Double.pi / 2), reach = CGFloat(radius) * CGFloat(distance)
+            return CGPoint(x: center.x + reach * cos(angle), y: center.y + reach * sin(angle))
         }
 
         let discRadius = radius * 1.22

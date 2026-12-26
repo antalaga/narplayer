@@ -4,7 +4,7 @@ Please open an issue describing the problem, your Mac, the app version and what
 you expected. Small fixes can go straight to a pull request. Use small,
 redistributable test files; never attach private photos, videos or music.
 
-You need macOS 13 or later, Xcode and Swift 6. Run `swift test`. For a change to
+You need Xcode 26 or later. Run `swift test`. For a change to
 the player, also run the self-test on a few files:
 
 ```sh

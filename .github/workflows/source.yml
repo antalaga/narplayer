@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: macos-26 # The panels use the macOS 26 glass, so the build needs Xcode 26 or later.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

@@ -87,7 +87,7 @@ struct Look:Equatable {
             // Very small faces are too rough to measure.
             guard face.confidence>0.5,let a=middle(face.landmarks?.leftEye),let b=middle(face.landmarks?.rightEye),hypot(b.x-a.x,b.y-a.y)>12 else { return nil }
             let (left,right)=a.x<b.x ? (a,b):(b,a)
-            return atan2(left.y-right.y,right.x-left.x)*180 / .pi
+            return Double(atan2(left.y-right.y,right.x-left.x))*180/Double.pi
         }
         for body in bodies.results ?? [] {
             guard let neck=try? body.recognizedPoint(.neck),let hips=try? body.recognizedPoint(.root),neck.confidence>0.4,hips.confidence>0.4 else { continue }
